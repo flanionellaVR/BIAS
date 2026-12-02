@@ -34,13 +34,18 @@ namespace bias
         numRows_ = stampedImg.image.rows;
         numCols_ = stampedImg.image.cols;
 
+        // Sizes and indices are computed as size_t: with 32 bit arithmetic
+        // rows*cols*bins overflows for large images (e.g. 4504x4504 with 256
+        // bins), which gave a too small buffer and writes outside of it.
+        const size_t numPixels = size_t(numRows_)*size_t(numCols_);
+
         binPtr_ = std::shared_ptr<unsigned int>(
-                new unsigned int[numRows_*numCols_*numBins_], 
+                new unsigned int[numPixels*size_t(numBins_)],
                 std::default_delete<unsigned int[]>()
                 );
 
         cntPtr_ = std::shared_ptr<unsigned long>(
-                new unsigned long[numRows_*numCols_],
+                new unsigned long[numPixels],
                 std::default_delete<unsigned long[]>()
                 );
         clear();
@@ -51,10 +56,11 @@ namespace bias
     {
         unsigned int bin;
         unsigned int pix;
-        unsigned int binInd;
-        unsigned int cntInd;
+        size_t binInd;
+        size_t cntInd;
         unsigned int  *binPtr = binPtr_.get();
         unsigned long *cntPtr = cntPtr_.get();
+        const size_t numPixels = size_t(numRows_)*size_t(numCols_);
 
         QThread *thisThread = QThread::currentThread();
 
@@ -63,10 +69,14 @@ namespace bias
             for (unsigned int col=0; col< numCols_; col++)
             {
                 pix = (unsigned int) (stampedImg.image.at<uchar>(row,col));
-                bin = pix/binSize_; 
+                bin = pix/binSize_;
+                if (bin >= numBins_)
+                {
+                    bin = numBins_ - 1;
+                }
 
-                binInd = col + numCols_*row + (numRows_*numCols_)*bin;
-                cntInd = col + numCols_*row;
+                cntInd = size_t(col) + size_t(numCols_)*size_t(row);
+                binInd = cntInd + numPixels*size_t(bin);
 
                 *(binPtr + binInd) += 1;
                 *(cntPtr + cntInd) += 1;
@@ -87,8 +97,10 @@ namespace bias
     cv::Mat BackgroundData_ufmf::getMedianImage() const
     {
         unsigned int bin;
-        unsigned int binValue;
+        unsigned int binValue = 0;
         unsigned int *binPtr = binPtr_.get();
+        const size_t numPixels = size_t(numRows_)*size_t(numCols_);
+        size_t pixInd;
 
         unsigned long cntTotal;
         unsigned long cntHalf;
@@ -108,14 +120,15 @@ namespace bias
             for (unsigned int col=0; col<numCols_; col++)
             {
                 // Get total and half total # of counts for current pixel
-                cntTotal = *(cntPtr + col + numCols_*row);
+                pixInd = size_t(col) + size_t(numCols_)*size_t(row);
+                cntTotal = *(cntPtr + pixInd);
                 cntHalf = cntTotal/2;
 
-                // Find first bin such that at least half of all counts are in a 
-                // bin with a value smaller than of equal to itself. 
-                for (bin=0,cntCurrent=0; bin<numBins_, cntCurrent<=cntHalf; bin++)
+                // Find first bin such that at least half of all counts are in a
+                // bin with a value smaller than of equal to itself.
+                for (bin=0,cntCurrent=0; (bin<numBins_) && (cntCurrent<=cntHalf); bin++)
                 {
-                    binValue = *(binPtr + col + numCols_*row + (numRows_*numCols_)*bin);  
+                    binValue = *(binPtr + pixInd + numPixels*size_t(bin));
                     cntCurrent += binValue;
                 }
 
@@ -152,8 +165,9 @@ namespace bias
 
     void BackgroundData_ufmf::clear()
     {
-        std::fill_n(binPtr_.get(), numRows_*numCols_*numBins_, 0);
-        std::fill_n(cntPtr_.get(), numRows_*numCols_, 0);
+        const size_t numPixels = size_t(numRows_)*size_t(numCols_);
+        std::fill_n(binPtr_.get(), numPixels*size_t(numBins_), 0);
+        std::fill_n(cntPtr_.get(), numPixels, 0);
         nFrames_ = 0;
     }
 
