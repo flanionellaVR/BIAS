@@ -99,15 +99,34 @@ namespace bias
     void FlyTrackPlugin::finishComputeBgMode() {
         printf("Computing median image\n");
         fflush(stdout);
-        bgMedianImage_ = backgroundData_.getMedianImage();
+        cv::Mat bgMedianImage = backgroundData_.getMedianImage();
         lastFrameMedianComputed_ = backgroundData_.getNFrames();
-        bgImageComputed_ = true;
-        printf("Saving median image to %s\n", config_.bgImageFilePath.toStdString().c_str());
-        bool success = cv::imwrite(config_.bgImageFilePath.toStdString(), bgMedianImage_, imwriteParams_);
-        if (!success) {
-			fprintf(stderr, "Error writing background image to %s\n", config_.bgImageFilePath.toStdString().c_str());
-		}
+
+        // No background image file set: ask for one. cv::imwrite throws on an empty path,
+        // and this runs in a Qt event handler, where an escaping exception ends the program.
+        if (config_.bgImageFilePath.isEmpty()) {
+            QString path = QFileDialog::getSaveFileName(this, "Save Background Image File",
+                QString(), "Image Files (*.png *.jpg *.bmp)");
+            if (!path.isEmpty()) {
+                config_.bgImageFilePath = path;
+            }
+        }
+        // saveBgMedianImage catches the exceptions of cv::imwrite (e.g. unknown file extension)
+        bool saved = !config_.bgImageFilePath.isEmpty() && saveBgMedianImage(bgMedianImage, config_.bgImageFilePath);
         fflush(stdout);
+        if (!saved) {
+            fprintf(stderr, "Background image not saved, file path: '%s'\n", config_.bgImageFilePath.toStdString().c_str());
+            QMessageBox::warning(this, QString("Background image not saved"),
+                QString("Could not save the background image to file '%1'. "
+                    "It is used for tracking until BIAS closes, but it is not on disk.").arg(config_.bgImageFilePath));
+        }
+
+        // Use the computed image also when it could not be saved; setFromConfig below
+        // loads it again from the file when the file exists.
+        acquireLock();
+        setBackgroundModel(bgMedianImage, config_);
+        releaseLock();
+        bgImageComputed_ = true;
         FlyTrackConfig config = config_.copy();
         setFromConfig(config);
     }
@@ -1245,7 +1264,11 @@ namespace bias
         }
 
         previewImageLabel->setBackgroundRole(QPalette::Base);
-        previewImageLabel->setScaledContents(true);
+        // The pixmap is scaled to the label with its aspect ratio kept (updatePreviewPixmap),
+        // setScaledContents(true) would stretch it to the label's shape
+        previewImageLabel->setScaledContents(false);
+        previewImageLabel->setAlignment(Qt::AlignCenter);
+        previewImageLabel->installEventFilter(this);
 
     }
 
@@ -1357,12 +1380,37 @@ namespace bias
             fprintf(stderr,"preview image is null\n");
             return;
         }
-        QPixmap pixmapOriginal = QPixmap::fromImage(img);
-        QPixmap pixmapScaled = pixmapOriginal.scaled(previewImageLabel->size(), 
-            Qt::KeepAspectRatio,
-            Qt::SmoothTransformation);
-		previewImageLabel->setPixmap(pixmapScaled);
+        // Keep a copy to scale again when the label changes size. Limit its size, camera
+        // images can be much larger than any preview.
+        const int maxPreviewSize = 2048;
+        if (img.width() > maxPreviewSize || img.height() > maxPreviewSize) {
+            img = img.scaled(maxPreviewSize, maxPreviewSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        previewPixmap_ = QPixmap::fromImage(img);
+        updatePreviewPixmap();
 	}
+
+    // Show previewPixmap_ in the preview label, as large as fits with its aspect ratio kept
+    void FlyTrackPlugin::updatePreviewPixmap()
+    {
+        if (previewPixmap_.isNull()) {
+            return;
+        }
+        QSize size = previewImageLabel->contentsRect().size();
+        if (size.isEmpty()) {
+            return;
+        }
+        previewImageLabel->setPixmap(previewPixmap_.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+
+    // Scale the preview image again when the preview label changes size
+    bool FlyTrackPlugin::eventFilter(QObject* watched, QEvent* event)
+    {
+        if (watched == previewImageLabel && event->type() == QEvent::Resize) {
+            updatePreviewPixmap();
+        }
+        return BiasPlugin::eventFilter(watched, event);
+    }
 
     // void backgroundSubtraction()
     // perform background subtraction on currentImage_ and stores results in isFg_
@@ -2107,14 +2155,17 @@ namespace bias
     // isFg: binary image, 255=background, 0=foreground
     // returns: area of largest connected component
     int largestConnectedComponent(cv::Mat& isFg) {
-        cv::Mat ccLabels;
-        int nCCs = cv::connectedComponents(isFg, ccLabels);
+        // The areas come from the labelling pass. Counting the pixels of each component
+        // with a scan of the whole image took seconds per frame on large images with
+        // many components.
+        cv::Mat ccLabels, ccStats, ccCentroids;
+        int nCCs = cv::connectedComponentsWithStats(isFg, ccLabels, ccStats, ccCentroids);
         // find largest connected component
         int maxArea = 0;
         int cc = 0;
         int currArea;
         for (int i = 1; i < nCCs; i++) {
-            currArea = cv::countNonZero(ccLabels == i);
+            currArea = ccStats.at<int>(i, cv::CC_STAT_AREA);
             if (currArea > maxArea) {
                 maxArea = currArea;
                 cc = i;
