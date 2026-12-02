@@ -149,18 +149,6 @@ A `hotfix/` pull request follows the same risk-based rule. The prefix only signa
 - The author merges after approval (and after any required checks pass).
 - Merged branches are deleted.
 
-## Repository settings (branch protection)
-
-To make the rules above mechanical rather than a matter of discipline, the trunk should be configured with a GitHub ruleset or branch protection:
-
-- Require a pull request before merging, with **1 required approval** (the depth of the review behind that approval is up to the reviewer, see above).
-- Dismiss stale approvals when new commits are pushed.
-- Block direct pushes and force pushes to `trackfly`; include administrators.
-- Allow only **squash merging**.
-- Enable "automatically delete head branches".
-
-Where GitHub does not offer branch protection for this repository (private repositories on some plans), the first three points hold by convention.
-
 ## Summary
 
 1. See something, or want to change something? Open an issue with as much context as you can gather.
