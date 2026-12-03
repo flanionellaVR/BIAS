@@ -300,6 +300,68 @@ int main(int argc, char** argv)
         if (!jumpOk) failures++;
     }
 
+    // A round blob larger than the fish is there from the first frame: the fish is
+    // learned from the fish, not from the largest blob
+    {
+        FishTrackParams params;
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        const double fps = 75.8;
+        int nWrong = 0;
+        FishEllipse ell;
+        for (int f = 0; f < 60; f++) {
+            cv::Mat frame = bg.clone();
+            double x = cx - 300 + 3.0 * f, y = cy + 200;
+            drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
+            cv::circle(frame, cv::Point(cvRound(cx + 500), cvRound(cy - 400)), 55, cv::Scalar(0), -1);
+            ell = tracker.track(frame, f / fps);
+            if (!ell.found || std::hypot(ell.x - x, ell.y - y) > 30.0) nWrong++;
+        }
+        bool ok = nWrong == 0 && ell.maskFrames > FishTracker::MASK_BOOTSTRAP_FRAMES;
+        printf("round blob larger than the fish from the start: %s (wrong frames %d of 60)\n", ok ? "ok" : "FAILED", nWrong);
+        if (!ok) failures++;
+    }
+
+    // Something else is learned as the fish (the fish is not there yet and nothing
+    // else stops it), then is never shaped like a fish again: the fish is forgotten
+    // after relearnAfter, and the real fish is learned when it comes
+    {
+        FishTrackParams params;
+        params.relearnAfter = 2.0;
+        // with path tracking the blob is mostly taken as "fish not visible"; without
+        // it, it is tracked, which is what the relearning has to end
+        params.pathTracking = false;
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        const double fps = 75.8;
+        cv::RNG rng(7);
+        double relearnedAt = -1.0;
+        int nRightAtEnd = 0;
+        const int fishFrom = (int)(6.0 * fps);
+        const int nFrames = fishFrom + (int)(3.0 * fps);
+        for (int f = 0; f < nFrames; f++) {
+            cv::Mat frame = bg.clone();
+            cv::Point wrong(cvRound(cx + 400), cvRound(cy - 300));
+            double x = cx - 300 + 2.0 * (f % 200), y = cy + 250;
+            if (f < 40) {
+                // learned instead of the fish: a blob as elongated and large as one
+                cv::ellipse(frame, wrong, cv::Size(130, 35), 30.0, 0, 360, cv::Scalar(0), -1);
+            }
+            else {
+                // ... which then flickers like a wave; later the real fish swims
+                cv::circle(frame, wrong + cv::Point(rng.uniform(-6, 7), rng.uniform(-6, 7)), rng.uniform(20, 45), cv::Scalar(0), -1);
+                if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
+            }
+            FishEllipse ell = tracker.track(frame, f / fps);
+            if (relearnedAt < 0.0 && tracker.getRelearnCount() > 0) relearnedAt = f / fps;
+            if (f >= nFrames - 75 && ell.found && std::hypot(ell.x - x, ell.y - y) < 30.0) nRightAtEnd++;
+        }
+        bool ok = relearnedAt > 0.0 && relearnedAt < fishFrom / fps && nRightAtEnd >= 70;
+        printf("wrong thing learned first, then forgotten: %s (relearned after %.1f s, fish found in %d of the last 75 frames)\n",
+                ok ? "ok" : "FAILED", relearnedAt, nRightAtEnd);
+        if (!ok) failures++;
+    }
+
     // A fish in a dark part of the tank differs from the background by a few gray
     // levels only, and may be darker or brighter than it
     {
@@ -326,6 +388,9 @@ int main(int argc, char** argv)
         drawFish(bgWithFish, cx + 300, cy - 200, 0.4, halfLength, cv::Scalar(0));
         FishTrackParams params;
         params.bgFadeTime = 1.0;
+        // the wave tolerance makes the ghost thinner than a fish: it is the fading
+        // which is tested here, not whether the ghost is learned as a fish
+        params.bootstrapMinArea = 0.0;
         FishTracker tracker;
         tracker.setBackground(bgWithFish, params);
         const double fps = 75.8;

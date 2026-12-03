@@ -17,6 +17,8 @@
 #include "auto_naming_options.hpp"
 #include "rtn_status.hpp"
 #include "bias_plugin.hpp"
+#include "format7.hpp"
+#include "property.hpp"
 
 
 // External lib forward declarations
@@ -291,6 +293,14 @@ namespace bias
             QMap<QString, QPointer<QAction>> pluginActionMap_;
 
             std::shared_ptr<Lockable<Camera>> cameraPtr_;
+
+            // camera crop requested by the plugin, for the current capture
+            bool pluginCropActive_ = false;
+            bool pluginCropFrameRateChanged_ = false;
+            Format7Settings pluginCropOrigSettings_;
+            Property pluginCropOrigFrameRate_;
+            void applyPluginCameraCrop(QPointer<BiasPlugin> pluginPtr);
+            void restorePluginCameraCrop();
             std::shared_ptr<LockableQueue<StampedImage>> newImageQueuePtr_;
             std::shared_ptr<LockableQueue<StampedImage>> logImageQueuePtr_;
             std::shared_ptr<LockableQueue<StampedImage>> pluginImageQueuePtr_;

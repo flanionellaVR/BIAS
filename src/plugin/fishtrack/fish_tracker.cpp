@@ -11,6 +11,8 @@ namespace bias
     // Without a mask the head is taken from the shape only if the fish is clearly
     // asymmetric along its axis
     static const double MIN_SKEWNESS_FOR_HEAD = 0.15;
+    // below this share of fish-like frames the fish is learned again (relearnAfter)
+    static const double RELEARN_FISH_LIKE_SHARE = 0.25;
 
     // Share of foreground pixels a block needs to count as foreground when a full
     // resolution mask is scaled down (FISH_ALG_OPENCL), in gray levels of 255
@@ -339,6 +341,17 @@ namespace bias
 
     void FishTracker::reset()
     {
+        forgetFish();
+        haveAnchor_ = false;
+        anchorX_ = anchorY_ = anchorTime_ = 0.0;
+        haveTrackTime_ = false;
+        lastTrackTime_ = 0.0;
+        relearnCount_ = 0;
+    }
+
+    // Everything learned about the fish, and where it was: it is learned again
+    void FishTracker::forgetFish()
+    {
         fishMask_ = cv::Mat();
         fishMaskFrames_ = 0;
         maskCellSize_ = 1.0;
@@ -346,7 +359,6 @@ namespace bias
         meanLogElongation_ = 0.0;
         havePrev_ = false;
         prevX_ = prevY_ = prevTheta_ = prevTime_ = prevA_ = 0.0;
-        haveAnchor_ = false;
         haveFound_ = false;
         lastFoundTime_ = 0.0;
         lost_ = false;
@@ -354,7 +366,18 @@ namespace bias
         pathInit_ = false;
         pathMissCost_ = 0.0;
         pathTime_ = 0.0;
-        anchorX_ = anchorY_ = anchorTime_ = 0.0;
+        fishLikeShare_ = 1.0;
+        sinceLearnedTime_ = 0.0;
+    }
+
+    // While the fish is learned: only blobs of the size and shape of a fish
+    bool FishTracker::fishLikeForBootstrap(const Candidate& candidate) const
+    {
+        const FishEllipse& e = candidate.ellipse;
+        if (params_.bootstrapMinArea > 0.0 && e.area < params_.bootstrapMinArea) return false;
+        if (params_.bootstrapMaxArea > 0.0 && e.area > params_.bootstrapMaxArea) return false;
+        if (params_.bootstrapMinElongation > 0.0 && e.a < params_.bootstrapMinElongation * std::max(0.5, e.b)) return false;
+        return true;
     }
 
     const cv::Mat& FishTracker::getMask() const
@@ -905,6 +928,9 @@ namespace bias
         double minAreaMask = std::max(1.0, (refine ? 0.5 : 1.0) * params_.minArea / (scale * scale));
         std::vector<Candidate> candidates;
         findCandidates(frame, mask_, scale, offset, minAreaMask, refine, timeStamp, candidates);
+        double dt = haveTrackTime_ ? std::max(0.0, std::min(0.5, timeStamp - lastTrackTime_)) : 0.0;
+        haveTrackTime_ = true;
+        lastTrackTime_ = timeStamp;
         lastCandidates_.clear();
         if (candidates.empty()) {
             if (params_.pathTracking && fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES) {
@@ -914,8 +940,20 @@ namespace bias
             return result;
         }
 
-        // 3. likelihoods; without a mask the largest candidate is the fish
+        // 3. likelihoods; without a mask the largest fish-like candidate is the fish
         const bool useMask = fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES;
+        if (!useMask) {
+            std::vector<Candidate> fishLike;
+            for (Candidate& c : candidates) {
+                if (fishLikeForBootstrap(c)) fishLike.push_back(std::move(c));
+            }
+            candidates.swap(fishLike);
+            if (candidates.empty()) {
+                // nothing like a fish: better not found than something else learned
+                updateBackground(frame, timeStamp, nullptr);
+                return result;
+            }
+        }
         // lost: not found for a while. Then the distance does not count, but the fish
         // needs a higher likelihood to be taken as the fish again.
         lost_ = useMask && params_.acquireLikelihood > 0.0
@@ -1017,6 +1055,21 @@ namespace bias
         }
         result.maskFrames = fishMaskFrames_;
 
+        // What is tracked has mostly not had the size and shape of a fish for a
+        // while: the wrong thing was learned. (The likelihood is no guide: the real
+        // fish can stay below maskUpdateLikelihood for many seconds where it looks
+        // different from where it was learned.)
+        if (useMask && params_.relearnAfter > 0.0) {
+            double alpha = 1.0 - std::exp(-dt / params_.relearnAfter);
+            fishLikeShare_ = (1.0 - alpha) * fishLikeShare_ + alpha * (fishLikeForBootstrap(fish) ? 1.0 : 0.0);
+            sinceLearnedTime_ += dt;
+            if (sinceLearnedTime_ > params_.relearnAfter && fishLikeShare_ < RELEARN_FISH_LIKE_SHARE) {
+                forgetFish();
+                relearnCount_++;
+                result.maskFrames = 0;
+            }
+        }
+
         // The fish keeps its background, so that it does not fade while it rests. If
         // it has not left its place for longer than the fade time it fades like
         // everything else: this also ends tracking of something which is not a fish.
@@ -1068,5 +1121,100 @@ namespace bias
             }
         });
         return median;
+    }
+
+    namespace
+    {
+        // per row (or column) median brightness
+        std::vector<double> medianProfile(const cv::Mat& image, bool columns)
+        {
+            int len = columns ? image.cols : image.rows;
+            std::vector<double> profile(len);
+            std::vector<uchar> values;
+            for (int i = 0; i < len; i++) {
+                cv::Mat line = (columns ? image.col(i) : image.row(i)).clone();
+                values.assign(line.begin<uchar>(), line.end<uchar>());
+                std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+                profile[i] = values[values.size() / 2];
+            }
+            return profile;
+        }
+
+        // From the centre outwards, the rows (columns) brighter than a quarter of the
+        // way from the darkest one to the centre of the image
+        void litExtent(const cv::Mat& image, bool columns, int& lo, int& hi)
+        {
+            std::vector<double> p = medianProfile(image, columns);
+            int len = (int)p.size();
+            double darkest = *std::min_element(p.begin(), p.end());
+            std::vector<double> centre(p.begin() + len / 4, p.begin() + 3 * len / 4);
+            std::nth_element(centre.begin(), centre.begin() + centre.size() / 2, centre.end());
+            double threshold = darkest + 0.25 * (centre[centre.size() / 2] - darkest);
+            lo = hi = len / 2;
+            for (int i = len / 2; i >= 0 && p[i] > threshold; i--) lo = i;
+            for (int i = len / 2; i < len && p[i] > threshold; i++) hi = i;
+        }
+
+        int strongestIn(const std::vector<double>& p, int from, int to)
+        {
+            from = std::max(0, from);
+            to = std::min((int)p.size(), to);
+            int best = from;
+            for (int i = from; i < to; i++) {
+                if (p[i] > p[best]) best = i;
+            }
+            return best;
+        }
+    }
+
+    cv::Rect autoFitRoi(const cv::Mat& background)
+    {
+        if (background.empty() || background.type() != CV_8UC1) {
+            return cv::Rect();
+        }
+        const int n = std::max(1, std::max(background.cols, background.rows) / 600);
+        cv::Mat small, blurred;
+        cv::resize(background, small, cv::Size(background.cols / n, background.rows / n), 0, 0, cv::INTER_AREA);
+        cv::GaussianBlur(small, blurred, cv::Size(0, 0), 3);
+        if (blurred.cols < 20 || blurred.rows < 20) {
+            return cv::Rect();
+        }
+
+        // the lit tank
+        int x0, x1, y0, y1;
+        litExtent(blurred, true, x0, x1);
+        litExtent(blurred, false, y0, y1);
+        cv::Rect outer(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        if (outer.width < blurred.cols / 4 || outer.height < blurred.rows / 4) {
+            return cv::Rect();
+        }
+
+        // Its walls: the strongest straight edge parallel to each side, in the outer
+        // 15 % but not at the border itself. The profiles average the gradient over
+        // the middle half of the tank, so only long straight edges stand out.
+        cv::Mat gx, gy;
+        cv::Sobel(blurred, gx, CV_32F, 1, 0);
+        cv::Sobel(blurred, gy, CV_32F, 0, 1);
+        gx = cv::abs(gx);
+        gy = cv::abs(gy);
+        cv::Mat px, py;
+        cv::reduce(gx(cv::Rect(outer.x, outer.y + outer.height / 4, outer.width, outer.height / 2)), px, 0, cv::REDUCE_AVG, CV_64F);
+        cv::reduce(gy(cv::Rect(outer.x + outer.width / 4, outer.y, outer.width / 2, outer.height)), py, 1, cv::REDUCE_AVG, CV_64F);
+        std::vector<double> profileX(px.begin<double>(), px.end<double>());
+        std::vector<double> profileY(py.begin<double>(), py.end<double>());
+        int bandX = std::max(3, outer.width * 15 / 100), skipX = std::max(1, outer.width * 3 / 100);
+        int bandY = std::max(3, outer.height * 15 / 100), skipY = std::max(1, outer.height * 3 / 100);
+        int left = strongestIn(profileX, skipX, bandX);
+        int right = strongestIn(profileX, outer.width - bandX, outer.width - skipX);
+        int top = strongestIn(profileY, skipY, bandY);
+        int bottom = strongestIn(profileY, outer.height - bandY, outer.height - skipY);
+        const int margin = 2; // inside the wall
+        cv::Rect inner(outer.x + left + margin, outer.y + top + margin,
+                right - left - 2 * margin, bottom - top - 2 * margin);
+        if (inner.width < outer.width / 2 || inner.height < outer.height / 2) {
+            inner = outer; // no walls found: the lit area
+        }
+        cv::Rect roi(inner.x * n, inner.y * n, inner.width * n, inner.height * n);
+        return roi & cv::Rect(0, 0, background.cols, background.rows);
     }
 }

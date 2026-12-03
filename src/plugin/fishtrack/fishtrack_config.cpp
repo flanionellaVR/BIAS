@@ -11,6 +11,7 @@ namespace bias
         trackFilePath = QString("");
         showForeground = false;
         previewMaxSize = 1024;
+        cropCamera = true;
         bgVideoInterval = 30.0;
     }
 
@@ -45,6 +46,10 @@ namespace bias
         configMap.insert("shiftTolerance", track.shiftTolerance);
         configMap.insert("mergeCells", track.mergeCells);
         configMap.insert("fillHoles", track.fillHoles);
+        configMap.insert("bootstrapMinArea", track.bootstrapMinArea);
+        configMap.insert("bootstrapMaxArea", track.bootstrapMaxArea);
+        configMap.insert("bootstrapMinElongation", track.bootstrapMinElongation);
+        configMap.insert("relearnAfter", track.relearnAfter);
         configMap.insert("maxArea", track.maxArea);
         configMap.insert("maxAreaFactor", track.maxAreaFactor);
         configMap.insert("shapeSigma", track.shapeSigma);
@@ -58,6 +63,7 @@ namespace bias
         configMap.insert("trackFilePath", trackFilePath);
         configMap.insert("showForeground", showForeground);
         configMap.insert("previewMaxSize", previewMaxSize);
+        configMap.insert("cropCamera", cropCamera);
         return configMap;
     }
 
@@ -132,6 +138,10 @@ namespace bias
         readInt("shiftTolerance", track.shiftTolerance, 0);
         readInt("mergeCells", track.mergeCells, 0);
         readInt("fillHoles", track.fillHoles, 0);
+        readDouble("bootstrapMinArea", track.bootstrapMinArea);
+        readDouble("bootstrapMaxArea", track.bootstrapMaxArea);
+        readDouble("bootstrapMinElongation", track.bootstrapMinElongation);
+        readDouble("relearnAfter", track.relearnAfter);
         readDouble("maxArea", track.maxArea);
         readDouble("maxAreaFactor", track.maxAreaFactor);
         readDouble("shapeSigma", track.shapeSigma);
@@ -145,6 +155,7 @@ namespace bias
         readString("trackFilePath", trackFilePath);
         readBool("showForeground", showForeground);
         readInt("previewMaxSize", previewMaxSize, 64);
+        readBool("cropCamera", cropCamera);
         return rtnStatus;
     }
 }

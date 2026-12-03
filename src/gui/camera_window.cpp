@@ -475,6 +475,7 @@ namespace bias
             QPointer<BiasPlugin> currentPluginPtr = getCurrentPlugin(); 
             if (!currentPluginPtr.isNull())
             {
+                applyPluginCameraCrop(currentPluginPtr);
                 currentPluginPtr -> setFileAutoNamingString(autoNamingString);
                 currentPluginPtr -> setFileVersionNumber(versionNumber);
                 currentPluginPtr -> reset();
@@ -693,6 +694,7 @@ namespace bias
                 currentPluginPtr -> stop();
             }
         }
+        restorePluginCameraCrop();
 
         // Update data GUI information
         startButtonPtr_ -> setText(QString("Start"));
@@ -717,6 +719,154 @@ namespace bias
         rtnStatus.success = true;
         rtnStatus.message = QString("");
         return rtnStatus;
+    }
+
+
+    // Crop the camera to the part of the image the plugin asks for, so that the
+    // camera sends (and everything after it handles) fewer pixels. If the camera ran
+    // at its highest frame rate, it runs at the new, higher maximum while cropped.
+    // Logged videos are cropped as well. Undone by restorePluginCameraCrop().
+    void CameraWindow::applyPluginCameraCrop(QPointer<BiasPlugin> pluginPtr)
+    {
+        pluginCropActive_ = false;
+        pluginCropFrameRateChanged_ = false;
+        QRect request = pluginPtr -> getCameraCropRequest();
+        QRect crop;
+        if (!request.isEmpty() && cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                Format7Settings orig = cameraPtr_ -> getFormat7Settings();
+                Format7Info info = cameraPtr_ -> getFormat7Info(orig.mode);
+                QRect frame(0, 0, orig.width, orig.height);
+                request = request & frame;
+                // offsets rounded down, sizes rounded up to the camera's steps
+                unsigned int hStep = std::max(1u, info.offsetHStepSize);
+                unsigned int vStep = std::max(1u, info.offsetVStepSize);
+                unsigned int wStep = std::max(1u, info.imageHStepSize);
+                unsigned int hgtStep = std::max(1u, info.imageVStepSize);
+                unsigned int x0 = orig.offsetX + request.x();
+                unsigned int y0 = orig.offsetY + request.y();
+                unsigned int x1 = orig.offsetX + request.x() + request.width();
+                unsigned int y1 = orig.offsetY + request.y() + request.height();
+                x0 -= x0 % hStep;
+                y0 -= y0 % vStep;
+                unsigned int width = ((x1 - x0 + wStep - 1) / wStep) * wStep;
+                unsigned int height = ((y1 - y0 + hgtStep - 1) / hgtStep) * hgtStep;
+                width = std::min(width, info.maxWidth - x0);
+                height = std::min(height, info.maxHeight - y0);
+                width -= width % wStep;
+                height -= height % hgtStep;
+
+                Format7Settings cropped = orig;
+                cropped.offsetX = x0;
+                cropped.offsetY = y0;
+                cropped.width = width;
+                cropped.height = height;
+                bool smaller = width < orig.width || height < orig.height;
+                if (smaller && width > 0 && height > 0 && cameraPtr_ -> validateFormat7Settings(cropped))
+                {
+                    PropertyInfo rateInfo = cameraPtr_ -> getPropertyInfo(PROPERTY_TYPE_FRAME_RATE);
+                    Property rate = cameraPtr_ -> getProperty(PROPERTY_TYPE_FRAME_RATE);
+                    cameraPtr_ -> setFormat7Configuration(cropped, format7PercentSpeed_);
+                    pluginCropOrigSettings_ = orig;
+                    pluginCropActive_ = true;
+                    crop = QRect(x0 - orig.offsetX, y0 - orig.offsetY, width, height);
+                    printf("Camera cropped for the plugin to %u x %u at (%u, %u)\n", width, height, x0, y0);
+
+                    bool atMaximum = rateInfo.present && rate.absoluteControl
+                        && rate.absoluteValue >= 0.99f * rateInfo.maxAbsoluteValue;
+                    if (atMaximum)
+                    {
+                        PropertyInfo newRateInfo = cameraPtr_ -> getPropertyInfo(PROPERTY_TYPE_FRAME_RATE);
+                        if (newRateInfo.maxAbsoluteValue > rate.absoluteValue)
+                        {
+                            Property faster = rate;
+                            faster.absoluteValue = newRateInfo.maxAbsoluteValue;
+                            cameraPtr_ -> setProperty(faster);
+                            pluginCropOrigFrameRate_ = rate;
+                            pluginCropFrameRateChanged_ = true;
+                            printf("Frame rate raised from %.1f to %.1f fps while cropped\n",
+                                    rate.absoluteValue, newRateInfo.maxAbsoluteValue);
+                        }
+                    }
+                    fflush(stdout);
+                }
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not crop the camera for the plugin: %s\n", runtimeError.what());
+            }
+            cameraPtr_ -> releaseLock();
+        }
+        pluginPtr -> setCameraCrop(crop);
+    }
+
+
+    void CameraWindow::restorePluginCameraCrop()
+    {
+        if (!pluginCropActive_)
+        {
+            return;
+        }
+        if (cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                cameraPtr_ -> setFormat7Configuration(pluginCropOrigSettings_, format7PercentSpeed_);
+                if (pluginCropFrameRateChanged_)
+                {
+                    cameraPtr_ -> setProperty(pluginCropOrigFrameRate_);
+                }
+                pluginCropActive_ = false;
+                pluginCropFrameRateChanged_ = false;
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not undo the camera crop of the plugin: %s\n", runtimeError.what());
+            }
+
+            // One whole image, so that the previews show the whole camera image with
+            // the ROI on it, not the last cropped frame
+            cv::Mat still;
+            if (!pluginCropActive_)
+            {
+                try
+                {
+                    cameraPtr_ -> startCapture();
+                    for (int attempt = 0; attempt < 10 && still.empty(); attempt++)
+                    {
+                        still = cameraPtr_ -> grabImage();
+                    }
+                    cameraPtr_ -> stopCapture();
+                }
+                catch (RuntimeError &runtimeError)
+                {
+                    fprintf(stderr, "Could not take a whole camera image after the capture: %s\n", runtimeError.what());
+                    try { cameraPtr_ -> stopCapture(); } catch (RuntimeError &) {}
+                }
+            }
+            cameraPtr_ -> releaseLock();
+
+            if (!still.empty())
+            {
+                QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+                if (!pluginPtr.isNull())
+                {
+                    pluginPtr -> showStillImage(still);
+                }
+                QImage img = matToQImage(still);
+                if (!img.isNull())
+                {
+                    previewPixmapOriginal_ = QPixmap::fromImage(img);
+                    haveImagePixmap_ = true;
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "Could not undo the camera crop of the plugin: camera busy\n");
+        }
     }
 
 

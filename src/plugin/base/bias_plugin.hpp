@@ -8,6 +8,7 @@
 #include "rtn_status.hpp"
 #include <QDir>
 #include <QTextStream>
+#include <QRect>
 
 namespace cv
 {
@@ -55,6 +56,18 @@ namespace bias
             virtual QString getLogFilePostfix();
             virtual QString getLogFileName(bool includeAutoNaming);
             virtual QString getLogFileFullPath(bool includeAutoNaming);
+
+            // Part of the camera image the plugin needs during a capture, in pixels of
+            // the image as the camera delivers it now. The camera window crops the
+            // camera to it (rounded to what the camera allows) before the capture
+            // starts. Empty: the whole image.
+            virtual QRect getCameraCropRequest();
+            // The crop in effect for this capture, in the same coordinates, set before
+            // reset(). Empty: frames are the whole image.
+            virtual void setCameraCrop(QRect crop);
+            // A whole camera image taken after a capture with a crop ended, so that the
+            // preview does not keep showing the crop
+            virtual void showStillImage(const cv::Mat& image);
 
         signals:
 

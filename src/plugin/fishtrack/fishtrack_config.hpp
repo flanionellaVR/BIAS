@@ -22,6 +22,9 @@ namespace bias
             QString trackFilePath;   // file for the track; empty: next to the video, if logging is on
             bool showForeground;     // mark the foreground pixels in the plugin preview
             int previewMaxSize;      // longer side of the plugin preview image in pixels
+            // While tracking, the camera sends only the part of the image around the ROI
+            // (a higher frame rate is possible, logged videos are cropped as well)
+            bool cropCamera;
             // While the background follows the scene (track.bgFadeTime), it is added to a
             // video file next to the background image every this many seconds. 0: no video.
             double bgVideoInterval;

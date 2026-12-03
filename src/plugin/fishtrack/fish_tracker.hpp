@@ -135,6 +135,17 @@ namespace bias
         // Gaps up to about twice this many pixels in the outline of a candidate are
         // closed and its holes filled, so that it is measured as a solid shape. 0: off.
         int fillHoles = 6;
+        // While there is no fish mask yet (the first MASK_BOOTSTRAP_FRAMES frames the
+        // fish is learned from), only a blob this large (pixels; 0: no limit) and at
+        // least this elongated (length over width) can be the fish. Otherwise a wave
+        // or a glint can be learned as the fish, and it is then never let go.
+        double bootstrapMinArea = 3000.0;
+        double bootstrapMaxArea = 15000.0;
+        double bootstrapMinElongation = 2.0;
+        // If over about this many seconds the fish found mostly did not have the size
+        // and shape above (fewer than a quarter of the frames), the wrong thing was
+        // learned: the mask and the shape are forgotten and learned again. 0: never.
+        double relearnAfter = 5.0;
     };
 
     struct FishEllipse
@@ -196,6 +207,8 @@ namespace bias
             // the cell was fish, with the head to the right. Empty before the first fish.
             const cv::Mat& getFishMask() const;
             int getFishMaskFrames() const;
+            // how often the fish was forgotten and learned again (relearnAfter)
+            int getRelearnCount() const { return relearnCount_; }
 
             // true if FISH_ALG_OPENCL was asked for and no OpenCL device was usable, so
             // that FISH_ALG_SUBSAMPLE was used instead
@@ -268,6 +281,15 @@ namespace bias
             bool lost_;           // not found for longer than lostAfter (this frame)
             bool haveAnchor_;     // place and time from which the fish has not moved a body length
             double anchorX_, anchorY_, anchorTime_;
+            // share of the frames found lately in which the fish had the size and shape
+            // of a fish (see relearnAfter), and the time since it was (re)learned
+            double fishLikeShare_;
+            double sinceLearnedTime_;
+            double lastTrackTime_;
+            bool haveTrackTime_;
+            int relearnCount_;
+            void forgetFish();
+            bool fishLikeForBootstrap(const Candidate& candidate) const;
 
             void compareSmall(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,
                     int step, cv::Mat& mask) const;
@@ -287,6 +309,11 @@ namespace bias
 
     // Per pixel median of images of the same size (8 bit, one channel)
     cv::Mat medianOfImages(const std::vector<cv::Mat>& images);
+
+    // Guess of the ROI from a background image (8 bit, one channel): the lit tank,
+    // inside the straight walls near its border. Made for a lit square tank seen
+    // from above; may be wrong for other setups. Empty if nothing was found.
+    cv::Rect autoFitRoi(const cv::Mat& background);
 }
 
 #endif

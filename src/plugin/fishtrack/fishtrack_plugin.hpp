@@ -79,6 +79,9 @@ namespace bias
             virtual QString getLogFileExtension();
             virtual QString getLogFilePostfix();
             virtual QString getLogFileFullPath(bool includeAutoNaming);
+            virtual QRect getCameraCropRequest();
+            virtual void setCameraCrop(QRect crop);
+            virtual void showStillImage(const cv::Mat& image);
 
             RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
             FishTrackStats getStats();
@@ -104,6 +107,13 @@ namespace bias
             bool warnedNotReady_;
             bool firstLogEntry_;
             std::shared_ptr<BgVideoWriter> bgVideoWriter_; // background as it follows the scene
+            // Part of the background image the camera sends during this capture; empty:
+            // all of it. The tracker then works on that part, results are moved back.
+            cv::Rect cameraCrop_;
+            cv::Point currentImageOffset_; // where currentImage_ is in the whole camera image
+            bool showingStill_ = false;    // currentImage_ is a still image, not a tracked frame
+            cv::Rect cropRectFor(const FishTrackConfig& config) const;
+            void setTrackerBackground();
             double nextBgVideoTime_;
 
             // GUI thread only
@@ -150,6 +160,8 @@ namespace bias
             QSpinBox *shiftToleranceSpinBox_;
             QCheckBox *pathTrackingCheckBox_;
             QComboBox *roiTypeComboBox_;
+            QPushButton *autoFitRoiButton_;
+            QCheckBox *cropCameraCheckBox_;
             QDoubleSpinBox *roiCenterXSpinBox_;
             QDoubleSpinBox *roiCenterYSpinBox_;
             QDoubleSpinBox *roiRadiusSpinBox_;
@@ -165,6 +177,22 @@ namespace bias
             QLabel *statsLabel_;
             QLabel *bgPreviewLabel_;
             QPixmap bgPreviewPixmap_; // background image with the ROI, before it is scaled to the label
+            cv::Mat bgPreviewGray_;   // the background image reduced for the preview
+            const uchar *bgPreviewSource_ = nullptr; // pixels it was reduced from
+            int bgPreviewStep_ = 1;   // reduction factor
+            cv::Size bgPreviewFullSize_;
+
+            // Editing the ROI with the mouse on the background preview
+            enum RoiDragPart { ROI_DRAG_NONE = 0, ROI_DRAG_LEFT = 1, ROI_DRAG_RIGHT = 2, ROI_DRAG_TOP = 4,
+                ROI_DRAG_BOTTOM = 8, ROI_DRAG_MOVE = 16, ROI_DRAG_RADIUS = 32, ROI_DRAG_NEW = 64 };
+            int roiDragPart_ = ROI_DRAG_NONE;
+            QPointF roiDragStart_;     // in pixels of the background image
+            FishTrackParams roiDragStartParams_;
+            bool previewToImage(QPoint labelPos, QPointF& imagePos) const;
+            double previewScale() const; // label pixels per image pixel
+            int roiPartAt(const FishTrackParams& params, QPointF imagePos, double tolerance) const;
+            void setUiRoi(const FishTrackParams& params);
+            bool handlePreviewMouse(QEvent *event);
             QTimer *statsTimer_;
 
         private slots:
@@ -176,6 +204,8 @@ namespace bias
             void bgImageFilePathButtonClicked();
             void trackFilePathButtonClicked();
             void uiSelectionChanged();
+            void autoFitRoiButtonClicked();
+            void roiValuesChanged();
             void updateStatsLabel();
     };
 }

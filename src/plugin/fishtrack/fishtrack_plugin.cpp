@@ -12,7 +12,9 @@
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QApplication>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -55,6 +57,16 @@ namespace bias
                     cv::Point(cvRound((params.roiLeft + params.roiWidth) * scale), cvRound((params.roiTop + params.roiHeight) * scale)),
                     color, thickness, cv::LINE_AA);
         }
+    }
+
+    // The ROI in the coordinates of a part of the image which starts at offset
+    static FishTrackParams shiftRoi(FishTrackParams params, cv::Point offset)
+    {
+        params.roiCenterX -= offset.x;
+        params.roiCenterY -= offset.y;
+        params.roiLeft -= offset.x;
+        params.roiTop -= offset.y;
+        return params;
     }
 
     // Writes background images to one video file (Motion JPEG in an AVI container,
@@ -258,6 +270,100 @@ namespace bias
         if (config_.computeBgMode) {
             finishComputeBgMode();
         }
+        // the camera sends the whole image again
+        acquireLock();
+        if (!cameraCrop_.empty()) {
+            cameraCrop_ = cv::Rect();
+            setTrackerBackground();
+        }
+        releaseLock();
+    }
+
+    // Bounding box of the ROI with a margin, in pixels of the background image.
+    // Empty if the camera is not to be cropped. lock is held by the caller.
+    cv::Rect FishTrackPlugin::cropRectFor(const FishTrackConfig& config) const
+    {
+        const FishTrackParams& params = config.track;
+        if (!config.cropCamera || config.computeBgMode || bgImage_.empty()) {
+            return cv::Rect();
+        }
+        double x0, y0, x1, y1;
+        if (params.roiType == FISH_ROI_CIRCLE && params.roiRadius > 0.0) {
+            x0 = params.roiCenterX - params.roiRadius;
+            y0 = params.roiCenterY - params.roiRadius;
+            x1 = params.roiCenterX + params.roiRadius;
+            y1 = params.roiCenterY + params.roiRadius;
+        }
+        else if (params.roiType == FISH_ROI_RECTANGLE && params.roiWidth > 0.0 && params.roiHeight > 0.0) {
+            x0 = params.roiLeft;
+            y0 = params.roiTop;
+            x1 = params.roiLeft + params.roiWidth;
+            y1 = params.roiTop + params.roiHeight;
+        }
+        else {
+            return cv::Rect();
+        }
+        // room for the wave tolerance and the reduced image at the border of the ROI
+        double margin = params.shiftTolerance + 2.0 * params.downsampleFactor;
+        cv::Rect rect(cvFloor(x0 - margin), cvFloor(y0 - margin), cvCeil(x1 - x0 + 2 * margin), cvCeil(y1 - y0 + 2 * margin));
+        return rect & cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+    }
+
+    QRect FishTrackPlugin::getCameraCropRequest()
+    {
+        acquireLock();
+        cv::Rect rect = cropRectFor(config_);
+        releaseLock();
+        return QRect(rect.x, rect.y, rect.width, rect.height);
+    }
+
+    // Called by the camera window before reset() at the start of a capture
+    void FishTrackPlugin::setCameraCrop(QRect crop)
+    {
+        acquireLock();
+        cameraCrop_ = cv::Rect(crop.x(), crop.y(), crop.width(), crop.height());
+        if (!bgImage_.empty()) {
+            cameraCrop_ &= cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+        }
+        setTrackerBackground();
+        releaseLock();
+        if (!cameraCrop_.empty()) {
+            printf("FishTrack: camera cropped to %d x %d at (%d, %d), tracking that part of the background\n",
+                    cameraCrop_.width, cameraCrop_.height, cameraCrop_.x, cameraCrop_.y);
+            fflush(stdout);
+        }
+    }
+
+    void FishTrackPlugin::showStillImage(const cv::Mat& image)
+    {
+        if (image.empty()) {
+            return;
+        }
+        cv::Mat gray;
+        if (image.channels() == 3) cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+        else gray = image;
+        acquireLock();
+        currentImage_ = gray;
+        currentImageOffset_ = cv::Point(0, 0);
+        showingStill_ = true;
+        haveFrame_ = true;
+        frameCount_ = frameCount_ + 1; // a new image for the preview
+        releaseLock();
+        lastFramePreviewed_ = -1;
+    }
+
+    // The background of the frames the camera sends. lock is held by the caller.
+    void FishTrackPlugin::setTrackerBackground()
+    {
+        if (bgImage_.empty()) {
+            return;
+        }
+        if (cameraCrop_.empty()) {
+            tracker_.setBackground(bgImage_, config_.track);
+        }
+        else {
+            tracker_.setBackground(bgImage_(cameraCrop_).clone(), shiftRoi(config_.track, cameraCrop_.tl()));
+        }
     }
 
     void FishTrackPlugin::processFrames(QList<StampedImage> frameList)
@@ -273,6 +379,8 @@ namespace bias
         StampedImage latestFrame = frameList.back();
         frameList.clear();
         currentImage_ = latestFrame.image;
+        currentImageOffset_ = cameraCrop_.tl();
+        showingStill_ = false;
         timeStamp_ = latestFrame.timeStamp;
         frameCount_ = latestFrame.frameCount;
         haveFrame_ = true;
@@ -309,14 +417,18 @@ namespace bias
             text = QString("Background: %1 frames collected").arg(bgFrames_.size());
         }
         else {
-            if (config_.showForeground && !tracker_.getMask().empty()) {
+            // the foreground belongs to the frame tracked last: not to a still image
+            if (config_.showForeground && !tracker_.getMask().empty() && !showingStill_) {
                 cv::Mat mask;
                 cv::resize(tracker_.getMask(), mask, previewSize, 0, 0, cv::INTER_NEAREST);
                 preview.setTo(cv::Scalar(255, 128, 0), mask);
             }
-            const FishTrackParams& params = config_.track;
+            // the frame may be a crop of the camera image: draw in its coordinates
+            const FishTrackParams params = shiftRoi(config_.track, currentImageOffset_);
             drawRoi(preview, params, scale, cv::Scalar(0, 255, 255), 1);
-            const FishEllipse& ell = result_.ellipse;
+            FishEllipse ell = result_.ellipse;
+            ell.x -= currentImageOffset_.x;
+            ell.y -= currentImageOffset_.y;
             if (ell.found) {
                 cv::Point centre(cvRound(ell.x * scale), cvRound(ell.y * scale));
                 cv::Size axes(std::max(1, cvRound(ell.a * scale)), std::max(1, cvRound(ell.b * scale)));
@@ -453,7 +565,7 @@ namespace bias
         }
         if (!bgImage_.empty()) {
             setDefaultRoi();
-            tracker_.setBackground(bgImage_, config_.track);
+            setTrackerBackground();
         }
         releaseLock();
         lastFramePreviewed_ = -1;
@@ -585,6 +697,9 @@ namespace bias
         if (canTrack) {
             auto start = std::chrono::steady_clock::now();
             result.ellipse = tracker_.track(frame.image, frame.timeStamp);
+            // positions in pixels of the whole camera image, cropped or not
+            result.ellipse.x += cameraCrop_.x;
+            result.ellipse.y += cameraCrop_.y;
             result.procMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
         if (canTrack && bgVideoWriter_ && frame.timeStamp >= nextBgVideoTime_) {
@@ -695,7 +810,7 @@ namespace bias
             loadedBgPath_ = path;
         }
         setDefaultRoi();
-        tracker_.setBackground(bgImage_, config_.track);
+        setTrackerBackground();
         releaseLock();
         updateUiFromConfig();
     }
@@ -900,6 +1015,14 @@ namespace bias
         headFromShapeCheckBox_ = new QCheckBox("Before the mask is built: head at the thicker end of the fish", this);
         showForegroundCheckBox_ = new QCheckBox("Show foreground pixels in the plugin preview", this);
 
+        autoFitRoiButton_ = new QPushButton("Auto-fit", this);
+        autoFitRoiButton_->setToolTip("Guess the ROI from the background image: the lit tank inside its walls. "
+                "Check the result; drag the ROI on the image to correct it.");
+        cropCameraCheckBox_ = new QCheckBox("While tracking, the camera sends only the ROI (higher frame rate)", this);
+        cropCameraCheckBox_->setToolTip("At the start of a capture the camera is cropped to the ROI and set back "
+                "afterwards. If it ran at its highest frame rate, it runs at the higher maximum of the smaller image. "
+                "Recorded videos are cropped as well.");
+
         trackFilePathLineEdit_ = new QLineEdit(this);
         trackFilePathLineEdit_->setToolTip("File for the track. Empty: next to the video file, if logging is on");
         trackFilePathButton_ = new QPushButton("...", this);
@@ -923,9 +1046,13 @@ namespace bias
         formLayout->addRow("Minimum area (pixels)", minAreaSpinBox_);
         formLayout->addRow("Maximum area (pixels)", maxAreaSpinBox_);
         formLayout->addRow("Wave tolerance (pixels)", shiftToleranceSpinBox_);
-        formLayout->addRow("ROI", roiTypeComboBox_);
+        QHBoxLayout *roiTypeLayout = new QHBoxLayout();
+        roiTypeLayout->addWidget(roiTypeComboBox_, 1);
+        roiTypeLayout->addWidget(autoFitRoiButton_);
+        formLayout->addRow("ROI", roiTypeLayout);
         formLayout->addRow("Circle", roiLayout);
         formLayout->addRow("Rectangle", roiRectLayout);
+        formLayout->addRow("", cropCameraCheckBox_);
         formLayout->addRow("Background fade time (s)", bgFadeTimeSpinBox_);
         formLayout->addRow("Candidates per frame", maxCandidatesSpinBox_);
         formLayout->addRow("Speed scale (pixels per second)", speedScaleSpinBox_);
@@ -958,6 +1085,9 @@ namespace bias
         bgPreviewLabel_->setAlignment(Qt::AlignCenter);
         bgPreviewLabel_->setFrameShape(QFrame::StyledPanel);
         bgPreviewLabel_->setText("No background image");
+        bgPreviewLabel_->setToolTip("Drag the edges, corners or inside of the ROI to change it; "
+                "drag outside of it to draw a new rectangle");
+        bgPreviewLabel_->setMouseTracking(true);
         bgPreviewLabel_->installEventFilter(this);
 
         QHBoxLayout *mainLayout = new QHBoxLayout(this);
@@ -973,6 +1103,11 @@ namespace bias
         connect(modeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(algorithmComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(roiTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
+        connect(autoFitRoiButton_, SIGNAL(clicked()), this, SLOT(autoFitRoiButtonClicked()));
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            connect(box, SIGNAL(valueChanged(double)), this, SLOT(roiValuesChanged()));
+        }
 
         statsTimer_ = new QTimer(this);
         connect(statsTimer_, SIGNAL(timeout()), this, SLOT(updateStatsLabel()));
@@ -1012,6 +1147,7 @@ namespace bias
         roiRadiusSpinBox_->setValue(config.track.roiRadius);
         headFromShapeCheckBox_->setChecked(config.track.headFromShape);
         showForegroundCheckBox_->setChecked(config.showForeground);
+        cropCameraCheckBox_->setChecked(config.cropCamera);
         trackFilePathLineEdit_->setText(config.trackFilePath);
         setUiEnabled();
         updateBgPreview();
@@ -1024,20 +1160,40 @@ namespace bias
         const int BG_PREVIEW_MAX_SIZE = 1024;
         acquireLock();
         cv::Mat bgImage = bgImage_; // shares the pixels, which are not changed once set
-        FishTrackParams params = config_.track;
+        FishTrackConfig config = config_;
         releaseLock();
         if (bgImage.empty()) {
             bgPreviewPixmap_ = QPixmap();
+            bgPreviewGray_ = cv::Mat();
+            bgPreviewSource_ = nullptr;
             bgPreviewLabel_->setPixmap(QPixmap());
             bgPreviewLabel_->setText("No background image");
             return;
         }
-        int step = std::max(1, (std::max(bgImage.cols, bgImage.rows) + BG_PREVIEW_MAX_SIZE - 1) / BG_PREVIEW_MAX_SIZE);
-        cv::Mat gray, rgb;
-        cv::resize(bgImage, gray, cv::Size(std::max(1, bgImage.cols / step), std::max(1, bgImage.rows / step)),
-                0, 0, cv::INTER_AREA);
-        cv::cvtColor(gray, rgb, cv::COLOR_GRAY2RGB);
-        drawRoi(rgb, params, 1.0 / step, cv::Scalar(255, 255, 0), 2);
+        // reduced once per background image: the ROI is redrawn while it is dragged
+        if (bgImage.data != bgPreviewSource_ || bgPreviewGray_.empty()) {
+            bgPreviewStep_ = std::max(1, (std::max(bgImage.cols, bgImage.rows) + BG_PREVIEW_MAX_SIZE - 1) / BG_PREVIEW_MAX_SIZE);
+            cv::resize(bgImage, bgPreviewGray_, cv::Size(std::max(1, bgImage.cols / bgPreviewStep_), std::max(1, bgImage.rows / bgPreviewStep_)),
+                    0, 0, cv::INTER_AREA);
+            bgPreviewSource_ = bgImage.data;
+            bgPreviewFullSize_ = bgImage.size();
+        }
+        // the ROI as it is in the dialog, applied or not
+        getUiValues(config);
+        cv::Mat rgb;
+        cv::cvtColor(bgPreviewGray_, rgb, cv::COLOR_GRAY2RGB);
+        drawRoi(rgb, config.track, 1.0 / bgPreviewStep_, cv::Scalar(255, 255, 0), 2);
+        if (config.cropCamera && config.track.roiType != FISH_ROI_NONE) {
+            // what the camera will send
+            acquireLock();
+            cv::Rect crop = cropRectFor(config);
+            releaseLock();
+            if (!crop.empty()) {
+                double s = 1.0 / bgPreviewStep_;
+                cv::rectangle(rgb, cv::Point(cvRound(crop.x * s), cvRound(crop.y * s)),
+                        cv::Point(cvRound(crop.br().x * s), cvRound(crop.br().y * s)), cv::Scalar(255, 128, 0), 1);
+            }
+        }
         QImage image(rgb.data, rgb.cols, rgb.rows, (int)rgb.step, QImage::Format_RGB888);
         bgPreviewPixmap_ = QPixmap::fromImage(image); // copies the pixels
         scaleBgPreview();
@@ -1055,13 +1211,208 @@ namespace bias
         bgPreviewLabel_->setPixmap(bgPreviewPixmap_.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
 
-    // Scale the background image again when its label changes size
+    // Scale the background image again when its label changes size; mouse editing of the ROI
     bool FishTrackPlugin::eventFilter(QObject *watched, QEvent *event)
     {
-        if (watched == bgPreviewLabel_ && event->type() == QEvent::Resize) {
-            scaleBgPreview();
+        if (watched == bgPreviewLabel_) {
+            if (event->type() == QEvent::Resize) {
+                scaleBgPreview();
+            }
+            else if (handlePreviewMouse(event)) {
+                return true;
+            }
         }
         return BiasPlugin::eventFilter(watched, event);
+    }
+
+    // label pixels per pixel of the background image
+    double FishTrackPlugin::previewScale() const
+    {
+        const QPixmap *shown = bgPreviewLabel_->pixmap();
+        if (!shown || shown->isNull() || bgPreviewFullSize_.width <= 0) {
+            return 0.0;
+        }
+        return (double)shown->width() / bgPreviewFullSize_.width;
+    }
+
+    bool FishTrackPlugin::previewToImage(QPoint labelPos, QPointF& imagePos) const
+    {
+        const QPixmap *shown = bgPreviewLabel_->pixmap();
+        double scale = previewScale();
+        if (scale <= 0.0) {
+            return false;
+        }
+        // the pixmap is centred in the label
+        QRect area = bgPreviewLabel_->contentsRect();
+        double x0 = area.x() + (area.width() - shown->width()) / 2.0;
+        double y0 = area.y() + (area.height() - shown->height()) / 2.0;
+        imagePos = QPointF((labelPos.x() - x0) / scale, (labelPos.y() - y0) / scale);
+        return true;
+    }
+
+    // The part of the ROI at imagePos: edges and corners (ROI_DRAG_LEFT | ROI_DRAG_TOP ...),
+    // the inside, or the rim of a circle. tolerance in pixels of the image.
+    int FishTrackPlugin::roiPartAt(const FishTrackParams& params, QPointF p, double tolerance) const
+    {
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            double d = std::hypot(p.x() - params.roiCenterX, p.y() - params.roiCenterY);
+            if (std::abs(d - params.roiRadius) <= tolerance) return ROI_DRAG_RADIUS;
+            if (d < params.roiRadius) return ROI_DRAG_MOVE;
+            return ROI_DRAG_NONE;
+        }
+        if (params.roiType == FISH_ROI_RECTANGLE) {
+            double x0 = params.roiLeft, y0 = params.roiTop;
+            double x1 = x0 + params.roiWidth, y1 = y0 + params.roiHeight;
+            bool insideX = p.x() > x0 - tolerance && p.x() < x1 + tolerance;
+            bool insideY = p.y() > y0 - tolerance && p.y() < y1 + tolerance;
+            if (!insideX || !insideY) return ROI_DRAG_NONE;
+            int part = ROI_DRAG_NONE;
+            if (std::abs(p.x() - x0) <= tolerance) part |= ROI_DRAG_LEFT;
+            else if (std::abs(p.x() - x1) <= tolerance) part |= ROI_DRAG_RIGHT;
+            if (std::abs(p.y() - y0) <= tolerance) part |= ROI_DRAG_TOP;
+            else if (std::abs(p.y() - y1) <= tolerance) part |= ROI_DRAG_BOTTOM;
+            return part == ROI_DRAG_NONE ? ROI_DRAG_MOVE : part;
+        }
+        return ROI_DRAG_NONE;
+    }
+
+    // Put a ROI into the dialog (not applied until Apply or Done)
+    void FishTrackPlugin::setUiRoi(const FishTrackParams& params)
+    {
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            box->blockSignals(true);
+        }
+        roiCenterXSpinBox_->setValue(params.roiCenterX);
+        roiCenterYSpinBox_->setValue(params.roiCenterY);
+        roiRadiusSpinBox_->setValue(params.roiRadius);
+        roiLeftSpinBox_->setValue(params.roiLeft);
+        roiTopSpinBox_->setValue(params.roiTop);
+        roiWidthSpinBox_->setValue(params.roiWidth);
+        roiHeightSpinBox_->setValue(params.roiHeight);
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            box->blockSignals(false);
+        }
+        if (roiTypeComboBox_->currentIndex() != (int)params.roiType) {
+            roiTypeComboBox_->setCurrentIndex((int)params.roiType); // updates the preview
+        }
+        else {
+            updateBgPreview();
+        }
+    }
+
+    bool FishTrackPlugin::handlePreviewMouse(QEvent *event)
+    {
+        QEvent::Type type = event->type();
+        if (type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease) {
+            return false;
+        }
+        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
+        QPointF p;
+        if (modeComboBox_->currentIndex() != 0 || !previewToImage(mouse->pos(), p)) {
+            return false;
+        }
+        FishTrackConfig config;
+        getUiValues(config);
+        FishTrackParams params = config.track;
+        const double tolerance = 8.0 / previewScale(); // 8 pixels on the screen
+        const double w = bgPreviewFullSize_.width, h = bgPreviewFullSize_.height;
+        p.setX(std::max(0.0, std::min(w, p.x())));
+        p.setY(std::max(0.0, std::min(h, p.y())));
+
+        if (type == QEvent::MouseButtonPress) {
+            if (mouse->button() != Qt::LeftButton) {
+                return false;
+            }
+            roiDragPart_ = roiPartAt(params, p, tolerance);
+            if (roiDragPart_ == ROI_DRAG_NONE) {
+                // outside of the ROI: draw a new rectangle (a circle stays a circle)
+                roiDragPart_ = ROI_DRAG_NEW;
+            }
+            roiDragStart_ = p;
+            roiDragStartParams_ = params;
+            return true;
+        }
+
+        if (type == QEvent::MouseMove && roiDragPart_ == ROI_DRAG_NONE) {
+            // cursor shape for what a drag would change
+            int part = roiPartAt(params, p, tolerance);
+            Qt::CursorShape shape = Qt::CrossCursor;
+            if (part == ROI_DRAG_MOVE) shape = Qt::SizeAllCursor;
+            else if (part == ROI_DRAG_RADIUS) shape = Qt::SizeFDiagCursor;
+            else if (part == (ROI_DRAG_LEFT | ROI_DRAG_TOP) || part == (ROI_DRAG_RIGHT | ROI_DRAG_BOTTOM)) shape = Qt::SizeFDiagCursor;
+            else if (part == (ROI_DRAG_RIGHT | ROI_DRAG_TOP) || part == (ROI_DRAG_LEFT | ROI_DRAG_BOTTOM)) shape = Qt::SizeBDiagCursor;
+            else if (part & (ROI_DRAG_LEFT | ROI_DRAG_RIGHT)) shape = Qt::SizeHorCursor;
+            else if (part & (ROI_DRAG_TOP | ROI_DRAG_BOTTOM)) shape = Qt::SizeVerCursor;
+            bgPreviewLabel_->setCursor(shape);
+            return false;
+        }
+
+        if (roiDragPart_ == ROI_DRAG_NONE) {
+            return false;
+        }
+        const FishTrackParams& start = roiDragStartParams_;
+        double dx = p.x() - roiDragStart_.x(), dy = p.y() - roiDragStart_.y();
+        if (roiDragPart_ == ROI_DRAG_NEW) {
+            if (start.roiType == FISH_ROI_CIRCLE) {
+                params.roiCenterX = roiDragStart_.x();
+                params.roiCenterY = roiDragStart_.y();
+                params.roiRadius = std::hypot(dx, dy);
+            }
+            else {
+                params.roiType = FISH_ROI_RECTANGLE;
+                params.roiLeft = std::min(p.x(), roiDragStart_.x());
+                params.roiTop = std::min(p.y(), roiDragStart_.y());
+                params.roiWidth = std::abs(dx);
+                params.roiHeight = std::abs(dy);
+            }
+        }
+        else if (roiDragPart_ == ROI_DRAG_MOVE) {
+            if (start.roiType == FISH_ROI_CIRCLE) {
+                params.roiCenterX = start.roiCenterX + dx;
+                params.roiCenterY = start.roiCenterY + dy;
+            }
+            else {
+                params.roiLeft = std::max(0.0, std::min(w - start.roiWidth, start.roiLeft + dx));
+                params.roiTop = std::max(0.0, std::min(h - start.roiHeight, start.roiTop + dy));
+            }
+        }
+        else if (roiDragPart_ == ROI_DRAG_RADIUS) {
+            params.roiRadius = std::hypot(p.x() - start.roiCenterX, p.y() - start.roiCenterY);
+        }
+        else {
+            double x0 = start.roiLeft, y0 = start.roiTop;
+            double x1 = x0 + start.roiWidth, y1 = y0 + start.roiHeight;
+            if (roiDragPart_ & ROI_DRAG_LEFT) x0 = p.x();
+            if (roiDragPart_ & ROI_DRAG_RIGHT) x1 = p.x();
+            if (roiDragPart_ & ROI_DRAG_TOP) y0 = p.y();
+            if (roiDragPart_ & ROI_DRAG_BOTTOM) y1 = p.y();
+            params.roiLeft = std::min(x0, x1);
+            params.roiTop = std::min(y0, y1);
+            params.roiWidth = std::abs(x1 - x0);
+            params.roiHeight = std::abs(y1 - y0);
+        }
+        // whole pixels
+        params.roiCenterX = std::round(params.roiCenterX);
+        params.roiCenterY = std::round(params.roiCenterY);
+        params.roiRadius = std::round(params.roiRadius);
+        params.roiLeft = std::round(params.roiLeft);
+        params.roiTop = std::round(params.roiTop);
+        params.roiWidth = std::round(params.roiWidth);
+        params.roiHeight = std::round(params.roiHeight);
+        if (type == QEvent::MouseButtonRelease) {
+            roiDragPart_ = ROI_DRAG_NONE;
+            // a click without a drag does not make an empty ROI
+            bool empty = (params.roiType == FISH_ROI_CIRCLE && params.roiRadius < 1.0)
+                || (params.roiType == FISH_ROI_RECTANGLE && (params.roiWidth < 1.0 || params.roiHeight < 1.0));
+            if (empty) {
+                setUiRoi(start);
+                return true;
+            }
+        }
+        setUiRoi(params);
+        return true;
     }
 
     // Values of the dialog; values without a widget are left as they are in config
@@ -1095,6 +1446,7 @@ namespace bias
         config.track.roiRadius = roiRadiusSpinBox_->value();
         config.track.headFromShape = headFromShapeCheckBox_->isChecked();
         config.showForeground = showForegroundCheckBox_->isChecked();
+        config.cropCamera = cropCameraCheckBox_->isChecked();
         config.trackFilePath = trackFilePathLineEdit_->text().trimmed();
     }
 
@@ -1121,6 +1473,8 @@ namespace bias
         shiftToleranceSpinBox_->setEnabled(trackMode);
         pathTrackingCheckBox_->setEnabled(trackMode);
         roiTypeComboBox_->setEnabled(trackMode);
+        autoFitRoiButton_->setEnabled(trackMode && !bgPreviewPixmap_.isNull());
+        cropCameraCheckBox_->setEnabled(trackMode);
         roiCenterXSpinBox_->setEnabled(trackMode && circle);
         roiCenterYSpinBox_->setEnabled(trackMode && circle);
         roiRadiusSpinBox_->setEnabled(trackMode && circle);
@@ -1196,6 +1550,51 @@ namespace bias
     void FishTrackPlugin::uiSelectionChanged()
     {
         setUiEnabled();
+        updateBgPreview();
+    }
+
+    void FishTrackPlugin::roiValuesChanged()
+    {
+        updateBgPreview();
+    }
+
+    // Guess the ROI from the background image; a circle ROI becomes the largest
+    // circle in the rectangle found, any other becomes that rectangle
+    void FishTrackPlugin::autoFitRoiButtonClicked()
+    {
+        acquireLock();
+        cv::Mat bgImage = bgImage_;
+        releaseLock();
+        if (bgImage.empty()) {
+            QMessageBox::information(this, QString("Auto-fit ROI"), QString("Load a background image first."));
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        cv::Rect fit = autoFitRoi(bgImage);
+        QApplication::restoreOverrideCursor();
+        if (fit.empty()) {
+            QMessageBox::information(this, QString("Auto-fit ROI"),
+                    QString("No lit area found in the background image. Draw the ROI on the image instead."));
+            return;
+        }
+        FishTrackConfig config;
+        getUiValues(config);
+        FishTrackParams params = config.track;
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            params.roiCenterX = fit.x + fit.width / 2.0;
+            params.roiCenterY = fit.y + fit.height / 2.0;
+            params.roiRadius = std::min(fit.width, fit.height) / 2.0;
+        }
+        else {
+            params.roiType = FISH_ROI_RECTANGLE;
+            params.roiLeft = fit.x;
+            params.roiTop = fit.y;
+            params.roiWidth = fit.width;
+            params.roiHeight = fit.height;
+        }
+        setUiRoi(params);
+        printf("FishTrack: auto-fit ROI %d, %d, %d x %d (applied with Apply or Done)\n", fit.x, fit.y, fit.width, fit.height);
+        fflush(stdout);
     }
 
     void FishTrackPlugin::updateStatsLabel()
