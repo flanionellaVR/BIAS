@@ -51,6 +51,7 @@ namespace bias
         configMap.insert("bootstrapMinElongation", track.bootstrapMinElongation);
         configMap.insert("relearnAfter", track.relearnAfter);
         configMap.insert("mustMoveWithin", track.mustMoveWithin);
+        configMap.insert("stillAnywhere", track.stillAnywhere);
         configMap.insert("weightByContrast", track.weightByContrast);
         configMap.insert("unstableCellWeight", track.unstableCellWeight);
         configMap.insert("maxArea", track.maxArea);
@@ -146,6 +147,7 @@ namespace bias
         readDouble("bootstrapMinElongation", track.bootstrapMinElongation);
         readDouble("relearnAfter", track.relearnAfter);
         readDouble("mustMoveWithin", track.mustMoveWithin);
+        readBool("stillAnywhere", track.stillAnywhere);
         readBool("weightByContrast", track.weightByContrast);
         readDouble("unstableCellWeight", track.unstableCellWeight);
         readDouble("maxArea", track.maxArea);

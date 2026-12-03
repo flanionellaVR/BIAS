@@ -153,6 +153,10 @@ namespace bias
         // and its place is not learned again until the background has faded there
         // (twice bgFadeTime). 0: never.
         double mustMoveWithin = 5.0;
+        // true: whatever is followed is forgotten once it stays for mustMoveWithin
+        // (without showing eyes), not only right after it was learned. Off: it also
+        // dropped a resting larva whose eyes were missed (15_30_25: 89.8 against 98.1 %).
+        bool stillAnywhere = false;
         // Larvae: the front (eyes, swim bladder) is dark and keeps its shape, the tail
         // is nearly transparent and beats. With weightByContrast the centre and the
         // axis of a candidate are taken with each pixel weighted by its difference to
@@ -319,6 +323,8 @@ namespace bias
             // (mustMoveWithin); places of things learned which did not move
             double learnedX_, learnedY_;
             bool movedSinceLearned_;
+            long framesSinceLearned_, eyeFramesSinceLearned_; // frames found, and with eyes
+            double stillSinceTime_; // since when it has stayed at learnedX_, learnedY_
             struct StaticSpot { double x, y, radius, time; };
             std::vector<StaticSpot> staticSpots_;
             bool inStaticSpot(const Candidate& candidate, double timeStamp);

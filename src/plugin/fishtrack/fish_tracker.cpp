@@ -51,6 +51,9 @@ namespace bias
     static const double EYE_MAX_ALONG = 0.5;
     static const double EYE_MIN_ALONG_OFFSET = 0.2;
     static const double HEAD_WEIGHT_EYES = 1.0;
+    // (mustMoveWithin) something that does not move is still the fish if its eyes
+    // were found in more than this share of the frames since it was learned
+    static const double EYES_SHARE_FOR_FISH = 0.5;
     static const double MIN_HEAD_VOTE = 0.02;
     // the direction of the frame before counts too, if it is this recent (s)
     static const double HEAD_WEIGHT_CONTINUITY = 0.3;
@@ -395,6 +398,8 @@ namespace bias
         sinceLearnedTime_ = 0.0;
         learnedX_ = learnedY_ = 0.0;
         movedSinceLearned_ = false;
+        stillSinceTime_ = 0.0;
+        framesSinceLearned_ = eyeFramesSinceLearned_ = 0;
     }
 
     // In a place where something was learned which did not move, while the
@@ -1189,6 +1194,8 @@ namespace bias
                 learnedX_ = result.x;
                 learnedY_ = result.y;
                 movedSinceLearned_ = false;
+                framesSinceLearned_ = eyeFramesSinceLearned_ = 0;
+                stillSinceTime_ = timeStamp;
             }
             cv::Mat aligned, alignedFloat;
             sampleAligned(fish, result.theta, aligned);
@@ -1219,13 +1226,25 @@ namespace bias
                 result.maskFrames = 0;
             }
         }
-        // What was learned has not moved: it is not the fish (mustMoveWithin)
-        if (fishMaskFrames_ > 0 && !movedSinceLearned_
-                && std::hypot(result.x - learnedX_, result.y - learnedY_) > MOVED_SEMI_AXES * result.a) {
+        // What is followed has not moved for mustMoveWithin: it is not the fish. The
+        // place it stays at (learnedX_, learnedY_) moves on whenever it leaves it; this
+        // also catches a ghost the track jumped to after the fish was learned.
+        if (fishMaskFrames_ > 0 && std::hypot(result.x - learnedX_, result.y - learnedY_) > MOVED_SEMI_AXES * result.a) {
+            learnedX_ = result.x;
+            learnedY_ = result.y;
+            stillSinceTime_ = timeStamp;
+            framesSinceLearned_ = eyeFramesSinceLearned_ = 0;
             movedSinceLearned_ = true;
         }
-        if (useMask && params_.mustMoveWithin > 0.0 && !movedSinceLearned_
-                && sinceLearnedTime_ > params_.mustMoveWithin) {
+        // a resting larva does not move either, but it shows its eyes; a ghost does not
+        if (fishMaskFrames_ > 0) {
+            framesSinceLearned_++;
+            if (fish.haveEyes) eyeFramesSinceLearned_++;
+        }
+        bool showsEyes = framesSinceLearned_ > 0 && eyeFramesSinceLearned_ > EYES_SHARE_FOR_FISH * framesSinceLearned_;
+        bool still = params_.stillAnywhere ? timeStamp - stillSinceTime_ > params_.mustMoveWithin
+                : (!movedSinceLearned_ && sinceLearnedTime_ > params_.mustMoveWithin);
+        if (useMask && params_.mustMoveWithin > 0.0 && still && !showsEyes) {
             staticSpots_.push_back({learnedX_, learnedY_, 2.0 * result.a, timeStamp});
             forgetFish();
             relearnCount_++;
