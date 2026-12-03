@@ -23,6 +23,7 @@
 // For the first frames of a capture there is no mask, the largest blob is the fish.
 
 #include <opencv2/core/core.hpp>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -157,6 +158,19 @@ namespace bias
         // (without showing eyes), not only right after it was learned. Off: it also
         // dropped a resting larva whose eyes were missed (15_30_25: 89.8 against 98.1 %).
         bool stillAnywhere = false;
+        // Continuity: the fish cannot be farther from where it was last found than
+        // maxSpeed * (time since then) + reachSlack. Larvae (15_30_25, 15_45_04): 99.9 %
+        // of the steps below 2000 px/s, almost none between 3000 and 10000, the rest are
+        // jumps of the track. Candidates farther away are not the fish (a hard limit). 0: no limit.
+        double maxSpeed = 2000.0;
+        double reachSlack = 80.0;
+        // Once the fish was not found for longer than this (s; 0.1 lost a resting larva too often, 15_30_25: 88.6 against 97.9 %), a candidate is only taken
+        // if it moves: if no candidate was within movedRadius of it movedWindow seconds
+        // before. A static or semi-static object (a bubble, a ring, a glint, a ghost) is
+        // never picked up instead; a lost fish only when it moves again. 0: off.
+        double moveToAcquireAfter = 0.5;
+        double movedWindow = 1.0;
+        double movedRadius = 25.0;
         // Larvae: the front (eyes, swim bladder) is dark and keeps its shape, the tail
         // is nearly transparent and beats. With weightByContrast the centre and the
         // axis of a candidate are taken with each pixel weighted by its difference to
@@ -230,6 +244,9 @@ namespace bias
             // the cell was fish, with the head to the right. Empty before the first fish.
             const cv::Mat& getFishMask() const;
             int getFishMaskFrames() const;
+            // The part of frame where the fish is, turned like the fish mask (head to the
+            // right, the same cells), at outSize. frame and fish in the same coordinates.
+            cv::Mat cropLikeFishMask(const cv::Mat& frame, const FishEllipse& fish, cv::Size outSize) const;
             // how often the fish was forgotten and learned again (relearnAfter, mustMoveWithin)
             int getRelearnCount() const { return relearnCount_; }
 
@@ -309,6 +326,14 @@ namespace bias
             int updatePaths(const std::vector<Candidate>& candidates, double timeStamp);
             bool haveFound_;      // the fish was found since the start
             double lastFoundTime_;
+            double lastFoundX_ = 0.0, lastFoundY_ = 0.0;
+            // positions of all candidates of the last seconds (for moveToAcquireAfter)
+            struct SeenSpot { double x, y, time; };
+            std::deque<SeenSpot> seenSpots_;
+            double firstSeenTime_ = -1.0;
+            double lastSeenStoreTime_ = -1e300;
+            bool candidateMoves(const Candidate& candidate, double timeStamp) const;
+            void applyContinuity(std::vector<Candidate>& candidates, double timeStamp);
             bool lost_;           // not found for longer than lostAfter (this frame)
             bool haveAnchor_;     // place and time from which the fish has not moved a body length
             double anchorX_, anchorY_, anchorTime_;

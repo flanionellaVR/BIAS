@@ -114,6 +114,7 @@ namespace bias
             // Where the image the camera delivers (without the crop) is on its sensor, and
             // the sensor size. A background image of the whole sensor is used at that place.
             cv::Rect cameraImageArea_;
+            FishEllipse lastShownFish_; // for the live fish in the preview while it is not found
             cv::Size sensorSize_;
             cv::Point cameraImageOrigin() const;
             cv::Rect wholeCameraImage() const;
@@ -127,7 +128,7 @@ namespace bias
             long long lastFramePreviewed_;
             cv::Mat lastImagePreviewed_;
 
-            void drawFishMaskInset(cv::Mat& preview);
+            cv::Mat addFishMaskPanel(const cv::Mat& preview);
 
             std::shared_ptr<LockableDeque<FishTrackResult>> trackDequePtr_;
 

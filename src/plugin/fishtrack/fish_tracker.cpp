@@ -446,6 +446,29 @@ namespace bias
         return fishMaskFrames_;
     }
 
+    cv::Mat FishTracker::cropLikeFishMask(const cv::Mat& frame, const FishEllipse& fish, cv::Size outSize) const
+    {
+        if (frame.empty() || outSize.width <= 0 || outSize.height <= 0) {
+            return cv::Mat();
+        }
+        // the cells of the mask; before it is learned, as they will be for this fish
+        double cell = fishMaskFrames_ > 0 ? maskCellSize_
+                : std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * fish.a / MASK_WIDTH);
+        double zx = (double)outSize.width / MASK_WIDTH;
+        double zy = (double)outSize.height / MASK_HEIGHT;
+        double c = std::cos(fish.theta), s = std::sin(fish.theta);
+        // output pixel (i, j) is cell u = (i + 0.5) / zx, v = (j + 0.5) / zy; see the mask sampling
+        double au = cell / zx, av = cell / zy;
+        double along0 = (0.5 / zx - MASK_WIDTH / 2.0) * cell;
+        double across0 = (0.5 / zy - MASK_HEIGHT / 2.0) * cell;
+        cv::Matx23d m(au * c, -av * s, fish.x + along0 * c - across0 * s,
+                      au * s,  av * c, fish.y + along0 * s + across0 * c);
+        cv::Mat out;
+        cv::warpAffine(frame, out, cv::Mat(m), outSize, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
+                cv::BORDER_CONSTANT, cv::Scalar(0));
+        return out;
+    }
+
     bool FishTracker::usedOpenCLFallback() const
     {
         return openCLFallback_;
@@ -995,6 +1018,53 @@ namespace bias
         return chosen;
     }
 
+    // true if no candidate was near it about movedWindow seconds ago. Until the
+    // positions cover that time it is not known: it may be taken (at the start
+    // mustMoveWithin drops what was learned and does not move).
+    bool FishTracker::candidateMoves(const Candidate& candidate, double timeStamp) const
+    {
+        const double window = params_.movedWindow;
+        if (firstSeenTime_ < 0.0 || timeStamp - firstSeenTime_ < 1.5 * window) {
+            return true;
+        }
+        const FishEllipse& e = candidate.ellipse;
+        double r = std::max(params_.movedRadius, 0.3 * e.a);
+        for (const SeenSpot& s : seenSpots_) {
+            double age = timeStamp - s.time;
+            if (age >= 0.5 * window && age <= 1.5 * window && std::hypot(e.x - s.x, e.y - s.y) < r) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Removes the candidates that cannot be the fish: farther than the fish can swim
+    // since it was found, or, once it was lost, not moving (see maxSpeed, moveToAcquireAfter)
+    void FishTracker::applyContinuity(std::vector<Candidate>& candidates, double timeStamp)
+    {
+        // remember where the candidates are (all of them, a few times per window)
+        if (params_.moveToAcquireAfter > 0.0 && timeStamp - lastSeenStoreTime_ >= 0.02) {
+            lastSeenStoreTime_ = timeStamp;
+            if (firstSeenTime_ < 0.0) firstSeenTime_ = timeStamp;
+            for (const Candidate& c : candidates) seenSpots_.push_back({c.ellipse.x, c.ellipse.y, timeStamp});
+            while (!seenSpots_.empty() && timeStamp - seenSpots_.front().time > 2.0 * params_.movedWindow) {
+                seenSpots_.pop_front();
+            }
+        }
+        double since = timeStamp - lastFoundTime_;
+        bool lostNow = !haveFound_ || since > params_.moveToAcquireAfter;
+        std::vector<Candidate> kept;
+        for (Candidate& c : candidates) {
+            if (haveFound_ && params_.maxSpeed > 0.0) {
+                double reach = params_.maxSpeed * std::max(0.0, since) + params_.reachSlack;
+                if (std::hypot(c.ellipse.x - lastFoundX_, c.ellipse.y - lastFoundY_) > reach) continue;
+            }
+            if (params_.moveToAcquireAfter > 0.0 && lostNow && !candidateMoves(c, timeStamp)) continue;
+            kept.push_back(std::move(c));
+        }
+        candidates.swap(kept);
+    }
+
     // true if the candidate may be cut by the border of the image or of the ROI
     bool FishTracker::touchesWall(const Candidate& candidate) const
     {
@@ -1067,6 +1137,7 @@ namespace bias
         double minAreaMask = std::max(1.0, (refine ? 0.5 : 1.0) * params_.minArea / (scale * scale));
         std::vector<Candidate> candidates;
         findCandidates(frame, mask_, scale, offset, minAreaMask, refine, timeStamp, candidates);
+        applyContinuity(candidates, timeStamp);
         double dt = haveTrackTime_ ? std::max(0.0, std::min(0.5, timeStamp - lastTrackTime_)) : 0.0;
         haveTrackTime_ = true;
         lastTrackTime_ = timeStamp;
@@ -1139,6 +1210,8 @@ namespace bias
         result = fish.ellipse;
         haveFound_ = true;
         lastFoundTime_ = timeStamp;
+        lastFoundX_ = result.x;
+        lastFoundY_ = result.y;
         result.likelihoodFish = fish.likelihoodFish;
         result.likelihoodMask = fish.likelihoodMask;
         result.likelihood = fish.likelihood;

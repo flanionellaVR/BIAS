@@ -495,11 +495,13 @@ namespace bias
                 else {
                     text += QString(", no fish");
                 }
-                drawFishMaskInset(preview);
             }
         }
         cv::putText(preview, text.toStdString(), cv::Point(8, 24), cv::FONT_HERSHEY_SIMPLEX, 0.6,
                 cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
+        if (!config_.computeBgMode && tracker_.isReady()) {
+            preview = addFishMaskPanel(preview);
+        }
 
         lastFramePreviewed_ = (long long)frameCount_;
         releaseLock();
@@ -507,30 +509,69 @@ namespace bias
         return preview;
     }
 
-    // The fish mask (head to the right) in the lower left corner of the preview.
-    // lock is held by the caller.
-    void FishTrackPlugin::drawFishMaskInset(cv::Mat& preview)
+    // The preview with a panel to its right: the fish mask (head to the right) and,
+    // next to it at the same size, the live fish cropped and turned the same way, so
+    // that neither covers the video. lock is held by the caller.
+    cv::Mat FishTrackPlugin::addFishMaskPanel(const cv::Mat& preview)
     {
-        const cv::Mat& fishMask = tracker_.getFishMask();
-        if (fishMask.empty()) {
-            return;
-        }
-        const int zoom = 2;
         const int margin = 8;
-        cv::Size insetSize(fishMask.cols * zoom, fishMask.rows * zoom);
-        if (preview.cols < insetSize.width + 2 * margin || preview.rows < insetSize.height + 2 * margin + 20) {
-            return;
+        const int labelHeight = 24;
+        const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
+        int insetWidth = std::max(cols * 2, preview.cols / 5);
+        cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
+        const int panelWidth = 2 * insetSize.width + 3 * margin;
+        cv::Mat panel(preview.rows, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
+        cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
+        cv::Rect fishPlace(2 * margin + insetSize.width, margin + labelHeight, insetSize.width, insetSize.height);
+        if (fishPlace.br().y > panel.rows) {
+            return preview; // preview too small for the panel
         }
-        cv::Mat gray, inset;
-        fishMask.convertTo(gray, CV_8U, 255.0);
-        cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
-        cv::cvtColor(gray, inset, cv::COLOR_GRAY2BGR);
-        cv::Rect place(margin, preview.rows - margin - insetSize.height, insetSize.width, insetSize.height);
-        inset.copyTo(preview(place));
-        cv::rectangle(preview, place, cv::Scalar(0, 255, 255), 1);
-        QString label = QString("fish mask, %1 frames").arg(tracker_.getFishMaskFrames());
-        cv::putText(preview, label.toStdString(), cv::Point(place.x, place.y - 6), cv::FONT_HERSHEY_SIMPLEX, 0.5,
+
+        // the mask
+        const cv::Mat& fishMask = tracker_.getFishMask();
+        QString maskLabel = QString("fish mask");
+        if (!fishMask.empty()) {
+            cv::Mat gray, inset;
+            fishMask.convertTo(gray, CV_8U, 255.0);
+            cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
+            cv::cvtColor(gray, inset, cv::COLOR_GRAY2BGR);
+            inset.copyTo(panel(maskPlace));
+            maskLabel += QString(", %1 frames").arg(tracker_.getFishMaskFrames());
+        }
+        else {
+            maskLabel += QString(": not learned");
+        }
+
+        // the live fish, where it was found last if it is not found now
+        QString fishLabel = QString("live fish");
+        FishEllipse fish = result_.ellipse;
+        if (fish.found && !showingStill_) {
+            lastShownFish_ = fish;
+        }
+        else {
+            fish = lastShownFish_;
+            fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
+        }
+        if (fish.found && !currentImage_.empty()) {
+            fish.x -= currentImageOffset_.x;
+            fish.y -= currentImageOffset_.y;
+            cv::Mat crop = tracker_.cropLikeFishMask(currentImage_, fish, insetSize), inset;
+            if (!crop.empty()) {
+                cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
+                cv::cvtColor(crop, inset, cv::COLOR_GRAY2BGR);
+                inset.copyTo(panel(fishPlace));
+            }
+        }
+
+        cv::rectangle(panel, maskPlace, cv::Scalar(0, 255, 255), 1);
+        cv::rectangle(panel, fishPlace, cv::Scalar(0, 255, 255), 1);
+        cv::putText(panel, maskLabel.toStdString(), cv::Point(maskPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                 cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        cv::Mat both;
+        cv::hconcat(preview, panel, both);
+        return both;
     }
 
     QString FishTrackPlugin::getName()

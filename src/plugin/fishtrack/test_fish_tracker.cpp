@@ -285,7 +285,25 @@ int main(int argc, char** argv)
         printf("fish which jumps 1500 px in one frame, path tracking: %s: %s\n",
                 ell.found ? "found" : "not found", jumpOk ? "ok" : "FAILED");
         if (!jumpOk) failures++;
+        {
+            // the hard limit: such a jump is never taken, with or without path tracking
+            FishTrackParams limited = params;
+            limited.pathTracking = false;
+            FishTracker hard;
+            hard.setBackground(bg, limited);
+            for (int f = 0; f < 10; f++) {
+                cv::Mat near = bg.clone();
+                drawFish(near, cx + radius, cy + 4.0 * f, PI / 2.0, halfLength, cv::Scalar(0));
+                hard.track(near, f / fps);
+            }
+            FishEllipse far = hard.track(frame, 10 / fps);
+            bool limitOk = !far.found;
+            printf("fish which jumps 1500 px in one frame, speed limit %.0f px/s: %s: %s\n",
+                    limited.maxSpeed, far.found ? "found" : "not found", limitOk ? "ok" : "FAILED");
+            if (!limitOk) failures++;
+        }
         params.pathTracking = false;
+        params.maxSpeed = 0.0; // the likelihood is checked here, not the hard limit
         FishTracker plain;
         plain.setBackground(bg, params);
         for (int f = 0; f < 10; f++) {
