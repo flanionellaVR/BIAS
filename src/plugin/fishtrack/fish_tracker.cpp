@@ -23,7 +23,7 @@ namespace bias
     static const int MIN_BLOCK_FOREGROUND = 64;
 
     // The mask covers this many semi-major axes of the first fish along the fish
-    static const double MASK_LENGTH_IN_SEMI_AXES = 3.0;
+    static const double MASK_LENGTH_IN_SEMI_AXES = 4.0; // 3.0 cut off the end of the transparent tail
 
     // Spread of the area and of the elongation of the fish, as a standard deviation
     // of the logarithm: 0.35 is a factor of about 1.4
@@ -1050,6 +1050,36 @@ namespace bias
             while (!seenSpots_.empty() && timeStamp - seenSpots_.front().time > 2.0 * params_.movedWindow) {
                 seenSpots_.pop_front();
             }
+        }
+        // Reflections: near a wall the glass mirrors the fish. Of two candidates close
+        // enough to be a fish and its mirror image, the one nearer the inside of the
+        // tank (the centre of the ROI) is the fish; the other one is dropped.
+        if (params_.reflectionDistance > 0.0 && candidates.size() > 1) {
+            double cx = 0.5 * imageSize_.width, cy = 0.5 * imageSize_.height;
+            if (params_.roiType == FISH_ROI_RECTANGLE && params_.roiWidth > 0.0 && params_.roiHeight > 0.0) {
+                cx = params_.roiLeft + 0.5 * params_.roiWidth;
+                cy = params_.roiTop + 0.5 * params_.roiHeight;
+            }
+            else if (params_.roiType == FISH_ROI_CIRCLE && params_.roiRadius > 0.0) {
+                cx = params_.roiCenterX;
+                cy = params_.roiCenterY;
+            }
+            std::vector<bool> drop(candidates.size(), false);
+            for (size_t i = 0; i < candidates.size(); i++) {
+                for (size_t j = i + 1; j < candidates.size(); j++) {
+                    const FishEllipse& p = candidates[i].ellipse;
+                    const FishEllipse& q = candidates[j].ellipse;
+                    double reach = params_.reflectionDistance * std::max(p.a, q.a);
+                    if (std::hypot(p.x - q.x, p.y - q.y) > reach) continue;
+                    double dp = std::hypot(p.x - cx, p.y - cy), dq = std::hypot(q.x - cx, q.y - cy);
+                    drop[dp > dq ? i : j] = true;
+                }
+            }
+            std::vector<Candidate> inner;
+            for (size_t i = 0; i < candidates.size(); i++) {
+                if (!drop[i]) inner.push_back(std::move(candidates[i]));
+            }
+            candidates.swap(inner);
         }
         double since = timeStamp - lastFoundTime_;
         bool lostNow = !haveFound_ || since > params_.moveToAcquireAfter;

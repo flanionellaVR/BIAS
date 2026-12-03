@@ -171,6 +171,10 @@ namespace bias
         double moveToAcquireAfter = 0.5;
         double movedWindow = 1.0;
         double movedRadius = 25.0;
+        // Of two candidates closer than this many semi-axes (of the larger one), only the
+        // one nearer the centre of the ROI is kept: the other is the fish mirrored by the
+        // glass wall. 0: off.
+        double reflectionDistance = 3.0;
         // Larvae: the front (eyes, swim bladder) is dark and keeps its shape, the tail
         // is nearly transparent and beats. With weightByContrast the centre and the
         // axis of a candidate are taken with each pixel weighted by its difference to

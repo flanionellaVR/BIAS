@@ -57,6 +57,7 @@ namespace bias
         configMap.insert("moveToAcquireAfter", track.moveToAcquireAfter);
         configMap.insert("movedWindow", track.movedWindow);
         configMap.insert("movedRadius", track.movedRadius);
+        configMap.insert("reflectionDistance", track.reflectionDistance);
         configMap.insert("weightByContrast", track.weightByContrast);
         configMap.insert("unstableCellWeight", track.unstableCellWeight);
         configMap.insert("maxArea", track.maxArea);
@@ -158,6 +159,7 @@ namespace bias
         readDouble("moveToAcquireAfter", track.moveToAcquireAfter);
         readDouble("movedWindow", track.movedWindow);
         readDouble("movedRadius", track.movedRadius);
+        readDouble("reflectionDistance", track.reflectionDistance);
         readBool("weightByContrast", track.weightByContrast);
         readDouble("unstableCellWeight", track.unstableCellWeight);
         readDouble("maxArea", track.maxArea);
