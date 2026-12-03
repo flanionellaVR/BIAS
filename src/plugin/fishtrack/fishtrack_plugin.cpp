@@ -66,6 +66,8 @@ namespace bias
         params.roiCenterY -= offset.y;
         params.roiLeft -= offset.x;
         params.roiTop -= offset.y;
+        params.tankLeft -= offset.x;
+        params.tankTop -= offset.y;
         return params;
     }
 
@@ -483,25 +485,46 @@ namespace bias
                         cvRound((ell.y + ell.a * std::sin(ell.theta)) * scale));
                 cv::drawMarker(preview, head, cv::Scalar(0, 255, 0), cv::MARKER_CROSS, 12, 2);
             }
+            // the inside of the tank (tankLeft ...): beyond it a fish may be a reflection
+            if (params.tankWidth > 0.0 && params.tankHeight > 0.0) {
+                cv::rectangle(preview, cv::Point(cvRound(params.tankLeft * scale), cvRound(params.tankTop * scale)),
+                        cv::Point(cvRound((params.tankLeft + params.tankWidth) * scale), cvRound((params.tankTop + params.tankHeight) * scale)),
+                        cv::Scalar(255, 0, 255), 1);
+            }
+        }
+        // all texts go to the panel next to the image, none over it
+        QStringList lines;
+        if (config_.computeBgMode) {
+            lines << text;
+        }
+        else if (!tracker_.isReady()) {
+            lines << QString("No background image");
+        }
+        else {
+            const FishEllipse& ell = result_.ellipse;
             double meanMs = stats_.framesProcessed > 0 ? stats_.sumMs / stats_.framesProcessed : 0.0;
-            if (!tracker_.isReady()) {
-                text = QString("No background image");
+            lines << QString("%1 ms/frame on average, %2 ms at most").arg(meanMs, 0, 'f', 2).arg(stats_.maxMs, 0, 'f', 1);
+            lines << QString("frames: %1 received, %2 tracked").arg(stats_.framesReceived).arg(stats_.framesProcessed);
+            lines << QString("        %1 skipped (tracking behind), %2 with the fish").arg(stats_.framesSkipped).arg(stats_.framesFound);
+            if (showingStill_) {
+                lines << QString("still image, not tracked");
+            }
+            else if (ell.found) {
+                lines << QString("fish at (%1, %2), %3 px").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0).arg(ell.area, 0, 'f', 0);
+                lines << QString("likelihood: fish %1, mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
             }
             else {
-                text = QString("%1 ms/frame, %2 skipped").arg(meanMs, 0, 'f', 2).arg(stats_.framesSkipped);
-                if (ell.found) {
-                    text += QString(", fish %1, mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
-                }
-                else {
-                    text += QString(", no fish");
-                }
+                lines << QString("no fish in this frame");
+            }
+            if (tracker_.getRelearnCount() > 0) {
+                lines << QString("learned again %1 times").arg(tracker_.getRelearnCount());
+            }
+            if (!cameraCrop_.empty()) {
+                lines << QString("camera crop %1 x %2 at (%3, %4)").arg(cameraCrop_.width).arg(cameraCrop_.height)
+                        .arg(cameraCrop_.x).arg(cameraCrop_.y);
             }
         }
-        cv::putText(preview, text.toStdString(), cv::Point(8, 24), cv::FONT_HERSHEY_SIMPLEX, 0.6,
-                cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
-        if (!config_.computeBgMode && tracker_.isReady()) {
-            preview = addFishMaskPanel(preview);
-        }
+        preview = addSidePanel(preview, lines);
 
         lastFramePreviewed_ = (long long)frameCount_;
         releaseLock();
@@ -509,22 +532,37 @@ namespace bias
         return preview;
     }
 
-    // The preview with a panel to its right: the fish mask (head to the right) and,
-    // next to it at the same size, the live fish cropped and turned the same way, so
-    // that neither covers the video. lock is held by the caller.
-    cv::Mat FishTrackPlugin::addFishMaskPanel(const cv::Mat& preview)
+    // The preview with a panel to its right, so that nothing covers the video: the fish
+    // mask (head to the right) and, next to it at the same size, the live fish cropped
+    // and turned the same way; below them the lines of text. lock is held by the caller.
+    cv::Mat FishTrackPlugin::addSidePanel(const cv::Mat& preview, const QStringList& lines)
     {
         const int margin = 8;
         const int labelHeight = 24;
+        const int lineHeight = 20;
         const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
         int insetWidth = std::max(cols * 2, preview.cols / 5);
         cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
         const int panelWidth = 2 * insetSize.width + 3 * margin;
-        cv::Mat panel(preview.rows, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
+        int panelHeight = std::max(preview.rows, margin + labelHeight + insetSize.height + 2 * margin
+                + lineHeight * (int)lines.size());
+        cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
         cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
         cv::Rect fishPlace(2 * margin + insetSize.width, margin + labelHeight, insetSize.width, insetSize.height);
-        if (fishPlace.br().y > panel.rows) {
-            return preview; // preview too small for the panel
+        int y = fishPlace.br().y + 2 * margin + 10;
+        for (const QString& line : lines) {
+            cv::putText(panel, line.toStdString(), cv::Point(margin, y), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                    cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
+            y += lineHeight;
+        }
+        cv::Mat video = preview;
+        if (panel.rows > preview.rows) {
+            cv::copyMakeBorder(preview, video, 0, panel.rows - preview.rows, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(40, 40, 40));
+        }
+        if (config_.computeBgMode || !tracker_.isReady()) {
+            cv::Mat both;
+            cv::hconcat(video, panel, both);
+            return both;
         }
 
         // the mask
@@ -559,6 +597,24 @@ namespace bias
             if (!crop.empty()) {
                 cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
                 cv::cvtColor(crop, inset, cv::COLOR_GRAY2BGR);
+                // Green ticks at the borders: extended, they meet where the green cross
+                // (the head) is in the video
+                cv::Mat toCrop;
+                cv::invertAffineTransform(cv::Mat(tracker_.cropLikeFishMaskTransform(fish, insetSize)), toCrop);
+                double hx = fish.x + fish.a * std::cos(fish.theta);
+                double hy = fish.y + fish.a * std::sin(fish.theta);
+                int px = cvRound(toCrop.at<double>(0, 0) * hx + toCrop.at<double>(0, 1) * hy + toCrop.at<double>(0, 2));
+                int py = cvRound(toCrop.at<double>(1, 0) * hx + toCrop.at<double>(1, 1) * hy + toCrop.at<double>(1, 2));
+                const int tick = std::max(4, insetSize.height / 8);
+                const cv::Scalar green(0, 255, 0);
+                if (px >= 0 && px < inset.cols) {
+                    cv::line(inset, cv::Point(px, 0), cv::Point(px, tick), green, 1);
+                    cv::line(inset, cv::Point(px, inset.rows - 1 - tick), cv::Point(px, inset.rows - 1), green, 1);
+                }
+                if (py >= 0 && py < inset.rows) {
+                    cv::line(inset, cv::Point(0, py), cv::Point(tick, py), green, 1);
+                    cv::line(inset, cv::Point(inset.cols - 1 - tick, py), cv::Point(inset.cols - 1, py), green, 1);
+                }
                 inset.copyTo(panel(fishPlace));
             }
         }
@@ -570,7 +626,7 @@ namespace bias
         cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                 cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
         cv::Mat both;
-        cv::hconcat(preview, panel, both);
+        cv::hconcat(video, panel, both);
         return both;
     }
 

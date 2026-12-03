@@ -128,7 +128,7 @@ namespace bias
             long long lastFramePreviewed_;
             cv::Mat lastImagePreviewed_;
 
-            cv::Mat addFishMaskPanel(const cv::Mat& preview);
+            cv::Mat addSidePanel(const cv::Mat& preview, const QStringList& lines);
 
             std::shared_ptr<LockableDeque<FishTrackResult>> trackDequePtr_;
 

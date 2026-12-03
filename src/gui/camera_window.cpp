@@ -2058,7 +2058,8 @@ namespace bias
                 }
 
                 // Update status message
-                QString statusMsg = QString().sprintf("%dx%d", imgSize.width, imgSize.height);
+                QString statusMsg = QString().sprintf("frame %lu,  ", frameCount_);
+                statusMsg += QString().sprintf("%dx%d", imgSize.width, imgSize.height);
                 statusMsg += QString().sprintf(",  %1.1f fps", framesPerSec_);
                 if ((logging_) && (!imageLoggerPtr_.isNull()))
                 {
@@ -2066,6 +2067,10 @@ namespace bias
                     unsigned int logQueueSize = imageLoggerPtr_ -> getLogQueueSize();
                     imageLoggerPtr_ -> releaseLock();
                     statusMsg += QString(",  log queue size = %1").arg(logQueueSize);
+                }
+                if (skippedFramesWarning_)
+                {
+                    statusMsg += QString(",  LOGGING QUEUE OVERFLOW - frames were not saved");
                 }
                 updateStatusLabel(statusMsg);
 
@@ -3675,24 +3680,8 @@ namespace bias
             }
         }
 
-        // Add frame count
-        if (haveImagePixmap_ && addFrameCount && (frameCount_ > 0))
-        {
-            QPainter painter(&pixmapScaled);
-            QString msg;  
-            msg.sprintf("%lu",frameCount_);
-            painter.setPen(QColor(0,220,0));
-            painter.drawText(5,12, msg);
-        }
-
-        // Display skipped frame warning
-        if (skippedFramesWarning_)
-        {
-            QPainter painter(&pixmapScaled);
-            QString msg("Logging queue overflow - skipped frames");  
-            painter.setPen(QColor(255,0,0));
-            painter.drawText(5,pixmapScaled.size().height()- 12, msg);
-        }
+        // The frame count and the skipped frame warning are in the status line below
+        // the image (see updateStatusLabel), not drawn over it
         imageLabelPtr -> setPixmap(pixmapScaled);
     }
 

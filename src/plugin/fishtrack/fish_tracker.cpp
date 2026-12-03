@@ -451,6 +451,14 @@ namespace bias
         if (frame.empty() || outSize.width <= 0 || outSize.height <= 0) {
             return cv::Mat();
         }
+        cv::Mat out;
+        cv::warpAffine(frame, out, cv::Mat(cropLikeFishMaskTransform(fish, outSize)), outSize,
+                cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_CONSTANT, cv::Scalar(0));
+        return out;
+    }
+
+    cv::Matx23d FishTracker::cropLikeFishMaskTransform(const FishEllipse& fish, cv::Size outSize) const
+    {
         // the cells of the mask; before it is learned, as they will be for this fish
         double cell = fishMaskFrames_ > 0 ? maskCellSize_
                 : std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * fish.a / MASK_WIDTH);
@@ -461,12 +469,8 @@ namespace bias
         double au = cell / zx, av = cell / zy;
         double along0 = (0.5 / zx - MASK_WIDTH / 2.0) * cell;
         double across0 = (0.5 / zy - MASK_HEIGHT / 2.0) * cell;
-        cv::Matx23d m(au * c, -av * s, fish.x + along0 * c - across0 * s,
-                      au * s,  av * c, fish.y + along0 * s + across0 * c);
-        cv::Mat out;
-        cv::warpAffine(frame, out, cv::Mat(m), outSize, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
-                cv::BORDER_CONSTANT, cv::Scalar(0));
-        return out;
+        return cv::Matx23d(au * c, -av * s, fish.x + along0 * c - across0 * s,
+                           au * s,  av * c, fish.y + along0 * s + across0 * c);
     }
 
     bool FishTracker::usedOpenCLFallback() const
@@ -1038,6 +1042,16 @@ namespace bias
         return true;
     }
 
+    // true if the point is inside the tank, or the tank is not known (tankWidth)
+    bool FishTracker::insideTank(double x, double y) const
+    {
+        if (params_.tankWidth <= 0.0 || params_.tankHeight <= 0.0) {
+            return true;
+        }
+        return x >= params_.tankLeft && y >= params_.tankTop
+                && x < params_.tankLeft + params_.tankWidth && y < params_.tankTop + params_.tankHeight;
+    }
+
     // Removes the candidates that cannot be the fish: farther than the fish can swim
     // since it was found, or, once it was lost, not moving (see maxSpeed, moveToAcquireAfter)
     void FishTracker::applyContinuity(std::vector<Candidate>& candidates, double timeStamp)
@@ -1056,7 +1070,11 @@ namespace bias
         // tank (the centre of the ROI) is the fish; the other one is dropped.
         if (params_.reflectionDistance > 0.0 && candidates.size() > 1) {
             double cx = 0.5 * imageSize_.width, cy = 0.5 * imageSize_.height;
-            if (params_.roiType == FISH_ROI_RECTANGLE && params_.roiWidth > 0.0 && params_.roiHeight > 0.0) {
+            if (params_.tankWidth > 0.0 && params_.tankHeight > 0.0) {
+                cx = params_.tankLeft + 0.5 * params_.tankWidth;
+                cy = params_.tankTop + 0.5 * params_.tankHeight;
+            }
+            else if (params_.roiType == FISH_ROI_RECTANGLE && params_.roiWidth > 0.0 && params_.roiHeight > 0.0) {
                 cx = params_.roiLeft + 0.5 * params_.roiWidth;
                 cy = params_.roiTop + 0.5 * params_.roiHeight;
             }
@@ -1085,6 +1103,13 @@ namespace bias
         bool lostNow = !haveFound_ || since > params_.moveToAcquireAfter;
         std::vector<Candidate> kept;
         for (Candidate& c : candidates) {
+            // beyond the glass: only the fish followed out there, about as dark as inside
+            if (!insideTank(c.ellipse.x, c.ellipse.y)) {
+                bool followed = haveFound_ && !lostNow;
+                bool darkEnough = haveInsideContrast_
+                        && c.contrast >= params_.outsideMinContrast * meanInsideContrast_;
+                if (!followed || !darkEnough) continue;
+            }
             if (haveFound_ && params_.maxSpeed > 0.0) {
                 double reach = params_.maxSpeed * std::max(0.0, since) + params_.reachSlack;
                 if (std::hypot(c.ellipse.x - lastFoundX_, c.ellipse.y - lastFoundY_) > reach) continue;
@@ -1242,6 +1267,11 @@ namespace bias
         lastFoundTime_ = timeStamp;
         lastFoundX_ = result.x;
         lastFoundY_ = result.y;
+        if (insideTank(result.x, result.y) && !touchesWall(fish)) {
+            // how dark the fish is inside the tank, over about the last hundred such frames
+            meanInsideContrast_ = haveInsideContrast_ ? 0.99 * meanInsideContrast_ + 0.01 * fish.contrast : fish.contrast;
+            haveInsideContrast_ = true;
+        }
         result.likelihoodFish = fish.likelihoodFish;
         result.likelihoodMask = fish.likelihoodMask;
         result.likelihood = fish.likelihood;

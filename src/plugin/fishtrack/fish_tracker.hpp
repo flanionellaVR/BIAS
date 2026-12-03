@@ -175,6 +175,14 @@ namespace bias
         // one nearer the centre of the ROI is kept: the other is the fish mirrored by the
         // glass wall. 0: off.
         double reflectionDistance = 3.0;
+        // The inside of the tank (the floor within the glass walls), in pixels of the
+        // background image; 0 width: not known. Beyond it the glass mirrors the fish, but
+        // depending on the water depth and the camera the real fish can show there too.
+        // So a candidate outside is only taken while the fish is being followed (it got
+        // there within the speed limit, not after a loss) and if it is about as dark as
+        // the fish was inside: at least outsideMinContrast of its mean contrast there.
+        double tankLeft = 0.0, tankTop = 0.0, tankWidth = 0.0, tankHeight = 0.0;
+        double outsideMinContrast = 0.9; // 0.6 still let reflections in (15_45_04)
         // Larvae: the front (eyes, swim bladder) is dark and keeps its shape, the tail
         // is nearly transparent and beats. With weightByContrast the centre and the
         // axis of a candidate are taken with each pixel weighted by its difference to
@@ -251,6 +259,9 @@ namespace bias
             // The part of frame where the fish is, turned like the fish mask (head to the
             // right, the same cells), at outSize. frame and fish in the same coordinates.
             cv::Mat cropLikeFishMask(const cv::Mat& frame, const FishEllipse& fish, cv::Size outSize) const;
+            // From a pixel of that crop to the frame (its inverse gives where a point of the
+            // frame is in the crop)
+            cv::Matx23d cropLikeFishMaskTransform(const FishEllipse& fish, cv::Size outSize) const;
             // how often the fish was forgotten and learned again (relearnAfter, mustMoveWithin)
             int getRelearnCount() const { return relearnCount_; }
 
@@ -331,6 +342,9 @@ namespace bias
             bool haveFound_;      // the fish was found since the start
             double lastFoundTime_;
             double lastFoundX_ = 0.0, lastFoundY_ = 0.0;
+            double meanInsideContrast_ = 0.0; // of the fish while inside the tank (outsideMinContrast)
+            bool haveInsideContrast_ = false;
+            bool insideTank(double x, double y) const;
             // positions of all candidates of the last seconds (for moveToAcquireAfter)
             struct SeenSpot { double x, y, time; };
             std::deque<SeenSpot> seenSpots_;
