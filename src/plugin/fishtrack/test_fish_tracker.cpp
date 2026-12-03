@@ -362,6 +362,37 @@ int main(int argc, char** argv)
         if (!ok) failures++;
     }
 
+    // The background image shows something which is gone when tracking starts: a
+    // ghost of the size and shape of a fish which never moves. It is learned first,
+    // forgotten after mustMoveWithin, and the fish which comes later is tracked
+    // (default settings, with path tracking)
+    {
+        cv::Mat ghostBg = bg.clone();
+        cv::Point ghost(cvRound(cx + 400), cvRound(cy - 300));
+        cv::ellipse(ghostBg, ghost, cv::Size(110, 35), 30.0, 0, 360, cv::Scalar(255), -1);
+        FishTrackParams params;
+        params.mustMoveWithin = 3.0;
+        FishTracker tracker;
+        tracker.setBackground(ghostBg, params);
+        const double fps = 75.8;
+        double forgotAt = -1.0;
+        int nRightAtEnd = 0;
+        const int fishFrom = (int)(5.0 * fps);
+        const int nFrames = fishFrom + (int)(4.0 * fps);
+        for (int f = 0; f < nFrames; f++) {
+            cv::Mat frame = bg.clone(); // the ghost is gone
+            double x = cx - 400 + 2.0 * (f - fishFrom), y = cy + 250;
+            if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
+            FishEllipse ell = tracker.track(frame, f / fps);
+            if (forgotAt < 0.0 && tracker.getRelearnCount() > 0) forgotAt = f / fps;
+            if (f >= nFrames - 75 && ell.found && std::hypot(ell.x - x, ell.y - y) < 30.0) nRightAtEnd++;
+        }
+        bool ok = forgotAt > 0.0 && forgotAt < fishFrom / fps && nRightAtEnd >= 70;
+        printf("ghost of the background learned first, forgotten as it does not move: %s (forgotten after %.1f s, fish found in %d of the last 75 frames)\n",
+                ok ? "ok" : "FAILED", forgotAt, nRightAtEnd);
+        if (!ok) failures++;
+    }
+
     // A fish in a dark part of the tank differs from the background by a few gray
     // levels only, and may be darker or brighter than it
     {

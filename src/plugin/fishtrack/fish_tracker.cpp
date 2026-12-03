@@ -11,6 +11,10 @@ namespace bias
     // Without a mask the head is taken from the shape only if the fish is clearly
     // asymmetric along its axis
     static const double MIN_SKEWNESS_FOR_HEAD = 0.15;
+    // (mustMoveWithin) what was learned has moved once it has left its place by this many
+    // semi-major axes (a tenth of its length). A resting fish drifts and turns by more
+    // (54 px in 5 s in the test recording); a ghost stays within the fitting noise (5 px).
+    static const double MOVED_SEMI_AXES = 0.2;
     // below this share of fish-like frames the fish is learned again (relearnAfter)
     static const double RELEARN_FISH_LIKE_SHARE = 0.25;
 
@@ -347,6 +351,7 @@ namespace bias
         haveTrackTime_ = false;
         lastTrackTime_ = 0.0;
         relearnCount_ = 0;
+        staticSpots_.clear();
     }
 
     // Everything learned about the fish, and where it was: it is learned again
@@ -368,6 +373,22 @@ namespace bias
         pathTime_ = 0.0;
         fishLikeShare_ = 1.0;
         sinceLearnedTime_ = 0.0;
+        learnedX_ = learnedY_ = 0.0;
+        movedSinceLearned_ = false;
+    }
+
+    // In a place where something was learned which did not move, while the
+    // background there may still show what is no longer there
+    bool FishTracker::inStaticSpot(const Candidate& candidate, double timeStamp)
+    {
+        double keep = 2.0 * params_.bgFadeTime;
+        staticSpots_.erase(std::remove_if(staticSpots_.begin(), staticSpots_.end(), [&](const StaticSpot& s) {
+            return keep > 0.0 && timeStamp - s.time > keep;
+        }), staticSpots_.end());
+        for (const StaticSpot& s : staticSpots_) {
+            if (std::hypot(candidate.ellipse.x - s.x, candidate.ellipse.y - s.y) < s.radius) return true;
+        }
+        return false;
     }
 
     // While the fish is learned: only blobs of the size and shape of a fish
@@ -945,7 +966,7 @@ namespace bias
         if (!useMask) {
             std::vector<Candidate> fishLike;
             for (Candidate& c : candidates) {
-                if (fishLikeForBootstrap(c)) fishLike.push_back(std::move(c));
+                if (fishLikeForBootstrap(c) && !inStaticSpot(c, timeStamp)) fishLike.push_back(std::move(c));
             }
             candidates.swap(fishLike);
             if (candidates.empty()) {
@@ -1041,6 +1062,9 @@ namespace bias
             if (fishMaskFrames_ == 0) {
                 maskCellSize_ = std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * result.a / MASK_WIDTH);
                 fishMask_ = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+                learnedX_ = result.x;
+                learnedY_ = result.y;
+                movedSinceLearned_ = false;
             }
             cv::Mat aligned, alignedFloat;
             sampleAligned(fish, result.theta, aligned);
@@ -1059,15 +1083,30 @@ namespace bias
         // while: the wrong thing was learned. (The likelihood is no guide: the real
         // fish can stay below maskUpdateLikelihood for many seconds where it looks
         // different from where it was learned.)
+        if (useMask) {
+            sinceLearnedTime_ += dt;
+        }
         if (useMask && params_.relearnAfter > 0.0) {
             double alpha = 1.0 - std::exp(-dt / params_.relearnAfter);
             fishLikeShare_ = (1.0 - alpha) * fishLikeShare_ + alpha * (fishLikeForBootstrap(fish) ? 1.0 : 0.0);
-            sinceLearnedTime_ += dt;
             if (sinceLearnedTime_ > params_.relearnAfter && fishLikeShare_ < RELEARN_FISH_LIKE_SHARE) {
                 forgetFish();
                 relearnCount_++;
                 result.maskFrames = 0;
             }
+        }
+        // What was learned has not moved: it is not the fish (mustMoveWithin)
+        if (fishMaskFrames_ > 0 && !movedSinceLearned_
+                && std::hypot(result.x - learnedX_, result.y - learnedY_) > MOVED_SEMI_AXES * result.a) {
+            movedSinceLearned_ = true;
+        }
+        if (useMask && params_.mustMoveWithin > 0.0 && !movedSinceLearned_
+                && sinceLearnedTime_ > params_.mustMoveWithin) {
+            staticSpots_.push_back({learnedX_, learnedY_, 2.0 * result.a, timeStamp});
+            forgetFish();
+            relearnCount_++;
+            result.maskFrames = 0;
+            haveAnchor_ = false; // its background is no longer kept: the ghost fades
         }
 
         // The fish keeps its background, so that it does not fade while it rests. If

@@ -146,6 +146,12 @@ namespace bias
         // and shape above (fewer than a quarter of the frames), the wrong thing was
         // learned: the mask and the shape are forgotten and learned again. 0: never.
         double relearnAfter = 5.0;
+        // The fish moves. If what was learned has not moved a tenth of its length within
+        // this many seconds, it is something that does not move: most often a ghost,
+        // where the background image shows what is no longer there. It is forgotten,
+        // and its place is not learned again until the background has faded there
+        // (twice bgFadeTime). 0: never.
+        double mustMoveWithin = 5.0;
     };
 
     struct FishEllipse
@@ -207,7 +213,7 @@ namespace bias
             // the cell was fish, with the head to the right. Empty before the first fish.
             const cv::Mat& getFishMask() const;
             int getFishMaskFrames() const;
-            // how often the fish was forgotten and learned again (relearnAfter)
+            // how often the fish was forgotten and learned again (relearnAfter, mustMoveWithin)
             int getRelearnCount() const { return relearnCount_; }
 
             // true if FISH_ALG_OPENCL was asked for and no OpenCL device was usable, so
@@ -288,6 +294,13 @@ namespace bias
             double lastTrackTime_;
             bool haveTrackTime_;
             int relearnCount_;
+            // where the fish was learned, and whether it has moved from there since
+            // (mustMoveWithin); places of things learned which did not move
+            double learnedX_, learnedY_;
+            bool movedSinceLearned_;
+            struct StaticSpot { double x, y, radius, time; };
+            std::vector<StaticSpot> staticSpots_;
+            bool inStaticSpot(const Candidate& candidate, double timeStamp);
             void forgetFish();
             bool fishLikeForBootstrap(const Candidate& candidate) const;
 
