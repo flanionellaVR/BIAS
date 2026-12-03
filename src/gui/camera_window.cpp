@@ -59,6 +59,7 @@
 #include "stampede_plugin.hpp"
 #include "grab_detector_plugin.hpp"
 #include "flytrack_plugin.hpp"
+#include "fishtrack_plugin.hpp"
 // -------------------------------------
 
 namespace bias
@@ -2720,6 +2721,7 @@ namespace bias
         //pluginMap_[StampedePlugin::PLUGIN_NAME] = new StampedePlugin(this);
         pluginMap_[GrabDetectorPlugin::PLUGIN_NAME] = new GrabDetectorPlugin(pluginImageLabelPtr_,this);
         pluginMap_[FlyTrackPlugin::PLUGIN_NAME] = new FlyTrackPlugin(this);
+        pluginMap_[FishTrackPlugin::PLUGIN_NAME] = new FishTrackPlugin(this);
         // -------------------------------------------------------------------------------
 
         setupStatusLabel();

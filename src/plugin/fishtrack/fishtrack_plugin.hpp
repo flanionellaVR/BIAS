@@ -1,0 +1,183 @@
+#ifndef FISHTRACK_PLUGIN_HPP
+#define FISHTRACK_PLUGIN_HPP
+
+#include "bias_plugin.hpp"
+#include "fish_tracker.hpp"
+#include "fishtrack_config.hpp"
+#include "lockable.hpp"
+#include "rtn_status.hpp"
+#include "stamped_image.hpp"
+#include <opencv2/core/core.hpp>
+#include <QPixmap>
+#include <deque>
+#include <memory>
+#include <vector>
+
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QSpinBox;
+class QTimer;
+
+namespace bias
+{
+    class BgVideoWriter;
+
+    // Result of tracking one frame
+    struct FishTrackResult
+    {
+        unsigned long frame = 0;
+        double captureTime = 0.0; // time stamp of the frame (s since the start of the capture)
+        qint64 trackedTime = 0;   // when tracking of the frame finished (ms since epoch)
+        double procMs = 0.0;      // time tracking of the frame took
+        FishEllipse ellipse;
+    };
+
+    QString fishTrackResultToJson(const FishTrackResult& result);
+
+    // Counters since the start of the capture
+    struct FishTrackStats
+    {
+        unsigned long framesReceived = 0;  // frames handed to the plugin
+        unsigned long framesProcessed = 0; // frames tracked
+        unsigned long framesSkipped = 0;   // frames dropped because a newer one was waiting
+        unsigned long framesFound = 0;     // frames in which a fish was found
+        double sumMs = 0.0;
+        double maxMs = 0.0;
+    };
+
+    // Tracks one fish by background subtraction. Made for large camera images: the
+    // fish is located on a reduced image and then fitted at full resolution in a box
+    // around it (see fish_tracker.hpp), so tracking keeps up with the frame rate.
+    class FishTrackPlugin : public BiasPlugin
+    {
+        Q_OBJECT
+
+        public:
+
+            static const QString PLUGIN_NAME;
+            static const QString PLUGIN_DISPLAY_NAME;
+            static const QString LOG_FILE_EXTENSION;
+            static const QString LOG_FILE_POSTFIX;
+            static const int MAX_BG_FRAMES;
+
+            FishTrackPlugin(QWidget *parent=0);
+
+            virtual void reset();
+            virtual void stop();
+            virtual void processFrames(QList<StampedImage> frameList);
+            virtual cv::Mat getCurrentImage();
+            virtual QString getName();
+            virtual QString getDisplayName();
+            virtual QVariantMap getConfigAsMap();
+            virtual RtnStatus setConfigFromMap(QVariantMap configMap);
+            virtual RtnStatus setConfigFromJson(QByteArray jsonArray);
+            virtual RtnStatus runCmdFromMap(QVariantMap cmdMap, bool showErrorDlg=true, QString& value=QString(""));
+            virtual QString getLogFileExtension();
+            virtual QString getLogFilePostfix();
+            virtual QString getLogFileFullPath(bool includeAutoNaming);
+
+            RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
+            FishTrackStats getStats();
+
+        protected:
+
+            virtual void showEvent(QShowEvent *event);
+            virtual bool eventFilter(QObject *watched, QEvent *event);
+
+            // The plugin lock (acquireLock) guards everything down to the preview
+            // members: the plugin thread tracks while the GUI thread changes the
+            // configuration and draws the preview.
+            FishTrackConfig config_;
+            FishTracker tracker_;
+            cv::Mat bgImage_;
+            QString loadedBgPath_;         // file bgImage_ was read from or written to
+            std::vector<cv::Mat> bgFrames_; // frames kept for the background image
+            unsigned long bgSkip_;         // frames between two frames kept
+            unsigned long lastBgFrame_;
+            FishTrackResult result_;       // of the current frame
+            FishTrackStats stats_;
+            bool haveFrame_;
+            bool warnedNotReady_;
+            bool firstLogEntry_;
+            std::shared_ptr<BgVideoWriter> bgVideoWriter_; // background as it follows the scene
+            double nextBgVideoTime_;
+
+            // GUI thread only
+            long long lastFramePreviewed_;
+            cv::Mat lastImagePreviewed_;
+
+            void drawFishMaskInset(cv::Mat& preview);
+
+            std::shared_ptr<LockableDeque<FishTrackResult>> trackDequePtr_;
+
+            void trackFrame(const StampedImage& frame);
+            void collectBackgroundFrame(const StampedImage& frame);
+            void finishComputeBgMode();
+            void setDefaultRoi();
+            void openTrackFile();
+            void closeTrackFile();
+            QString statsToJson(const FishTrackStats& stats);
+
+            // Settings dialog
+            void setupUi();
+            void updateUiFromConfig();
+            void getUiValues(FishTrackConfig& config);
+            void setUiEnabled();
+            void updateBgPreview();
+            void scaleBgPreview();
+
+            QComboBox *modeComboBox_;
+            QLineEdit *bgImageFilePathLineEdit_;
+            QPushButton *bgImageFilePathButton_;
+            QPushButton *loadBgButton_;
+            QSpinBox *nFramesSkipSpinBox_;
+            QComboBox *algorithmComboBox_;
+            QSpinBox *downsampleSpinBox_;
+            QCheckBox *refineCheckBox_;
+            QComboBox *fishVsBgComboBox_;
+            QDoubleSpinBox *relativeThresholdSpinBox_;
+            QSpinBox *thresholdSpinBox_;
+            QSpinBox *maxCandidatesSpinBox_;
+            QDoubleSpinBox *speedScaleSpinBox_;
+            QSpinBox *maskAdaptFramesSpinBox_;
+            QDoubleSpinBox *maskUpdateLikelihoodSpinBox_;
+            QSpinBox *minAreaSpinBox_;
+            QSpinBox *maxAreaSpinBox_;
+            QSpinBox *shiftToleranceSpinBox_;
+            QCheckBox *pathTrackingCheckBox_;
+            QComboBox *roiTypeComboBox_;
+            QDoubleSpinBox *roiCenterXSpinBox_;
+            QDoubleSpinBox *roiCenterYSpinBox_;
+            QDoubleSpinBox *roiRadiusSpinBox_;
+            QDoubleSpinBox *roiLeftSpinBox_;
+            QDoubleSpinBox *roiTopSpinBox_;
+            QDoubleSpinBox *roiWidthSpinBox_;
+            QDoubleSpinBox *roiHeightSpinBox_;
+            QDoubleSpinBox *bgFadeTimeSpinBox_;
+            QCheckBox *headFromShapeCheckBox_;
+            QCheckBox *showForegroundCheckBox_;
+            QLineEdit *trackFilePathLineEdit_;
+            QPushButton *trackFilePathButton_;
+            QLabel *statsLabel_;
+            QLabel *bgPreviewLabel_;
+            QPixmap bgPreviewPixmap_; // background image with the ROI, before it is scaled to the label
+            QTimer *statsTimer_;
+
+        private slots:
+
+            void applyPushButtonClicked();
+            void donePushButtonClicked();
+            void cancelPushButtonClicked();
+            void loadBgPushButtonClicked();
+            void bgImageFilePathButtonClicked();
+            void trackFilePathButtonClicked();
+            void uiSelectionChanged();
+            void updateStatsLabel();
+    };
+}
+
+#endif

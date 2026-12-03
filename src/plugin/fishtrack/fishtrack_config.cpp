@@ -1,0 +1,150 @@
+#include "fishtrack_config.hpp"
+
+namespace bias
+{
+    FishTrackConfig::FishTrackConfig()
+    {
+        computeBgMode = false;
+        bgImageFilePath = QString("");
+        nFramesSkipBgEst = 100;
+        maxTrackQueueLength = 10000;
+        trackFilePath = QString("");
+        showForeground = false;
+        previewMaxSize = 1024;
+        bgVideoInterval = 30.0;
+    }
+
+    QVariantMap FishTrackConfig::toMap() const
+    {
+        QVariantMap configMap;
+        configMap.insert("computeBgMode", computeBgMode);
+        configMap.insert("bgImageFilePath", bgImageFilePath);
+        configMap.insert("nFramesSkipBgEst", nFramesSkipBgEst);
+        configMap.insert("algorithm", QString::fromStdString(fishTrackAlgorithmToString(track.algorithm)));
+        configMap.insert("downsampleFactor", track.downsampleFactor);
+        configMap.insert("refineFullRes", track.refineFullRes);
+        configMap.insert("fishVsBgMode", QString::fromStdString(fishVsBgModeToString(track.fishVsBgMode)));
+        configMap.insert("relativeThreshold", track.relativeThreshold);
+        configMap.insert("backgroundThreshold", track.backgroundThreshold);
+        configMap.insert("minArea", track.minArea);
+        configMap.insert("roiType", QString::fromStdString(fishRoiTypeToString(track.roiType)));
+        configMap.insert("roiCenterX", track.roiCenterX);
+        configMap.insert("roiCenterY", track.roiCenterY);
+        configMap.insert("roiRadius", track.roiRadius);
+        configMap.insert("roiLeft", track.roiLeft);
+        configMap.insert("roiTop", track.roiTop);
+        configMap.insert("roiWidth", track.roiWidth);
+        configMap.insert("roiHeight", track.roiHeight);
+        configMap.insert("bgFadeTime", track.bgFadeTime);
+        configMap.insert("bgVideoInterval", bgVideoInterval);
+        configMap.insert("headFromShape", track.headFromShape);
+        configMap.insert("maxCandidates", track.maxCandidates);
+        configMap.insert("speedScale", track.speedScale);
+        configMap.insert("maskAdaptFrames", track.maskAdaptFrames);
+        configMap.insert("maskUpdateLikelihood", track.maskUpdateLikelihood);
+        configMap.insert("shiftTolerance", track.shiftTolerance);
+        configMap.insert("mergeCells", track.mergeCells);
+        configMap.insert("fillHoles", track.fillHoles);
+        configMap.insert("maxArea", track.maxArea);
+        configMap.insert("maxAreaFactor", track.maxAreaFactor);
+        configMap.insert("shapeSigma", track.shapeSigma);
+        configMap.insert("areaSigma", track.areaSigma);
+        configMap.insert("positionNoise", track.positionNoise);
+        configMap.insert("pathTracking", track.pathTracking);
+        configMap.insert("pathMissLikelihood", track.pathMissLikelihood);
+        configMap.insert("pathEnterLikelihood", track.pathEnterLikelihood);
+        configMap.insert("minLikelihood", track.minLikelihood);
+        configMap.insert("maxTrackQueueLength", maxTrackQueueLength);
+        configMap.insert("trackFilePath", trackFilePath);
+        configMap.insert("showForeground", showForeground);
+        configMap.insert("previewMaxSize", previewMaxSize);
+        return configMap;
+    }
+
+    // Values which are missing in the map keep their current value
+    RtnStatus FishTrackConfig::fromMap(QVariantMap configMap)
+    {
+        RtnStatus rtnStatus;
+
+        auto readBool = [&](const char* key, bool& value) {
+            if (!configMap.contains(key)) return;
+            if (configMap[key].canConvert<bool>()) value = configMap[key].toBool();
+            else { rtnStatus.success = false; rtnStatus.appendMessage(QString("unable to convert %1 to bool").arg(key)); }
+        };
+        auto readInt = [&](const char* key, int& value, int minValue) {
+            if (!configMap.contains(key)) return;
+            bool ok = false;
+            int v = configMap[key].toInt(&ok);
+            if (ok && v >= minValue) value = v;
+            else { rtnStatus.success = false; rtnStatus.appendMessage(QString("%1 must be an integer of at least %2").arg(key).arg(minValue)); }
+        };
+        auto readDouble = [&](const char* key, double& value) {
+            if (!configMap.contains(key)) return;
+            bool ok = false;
+            double v = configMap[key].toDouble(&ok);
+            if (ok) value = v;
+            else { rtnStatus.success = false; rtnStatus.appendMessage(QString("unable to convert %1 to a number").arg(key)); }
+        };
+        auto readString = [&](const char* key, QString& value) {
+            if (!configMap.contains(key)) return;
+            if (configMap[key].canConvert<QString>()) value = configMap[key].toString();
+            else { rtnStatus.success = false; rtnStatus.appendMessage(QString("unable to convert %1 to string").arg(key)); }
+        };
+
+        readBool("computeBgMode", computeBgMode);
+        readString("bgImageFilePath", bgImageFilePath);
+        readInt("nFramesSkipBgEst", nFramesSkipBgEst, 1);
+        if (configMap.contains("algorithm")) {
+            if (!fishTrackAlgorithmFromString(configMap["algorithm"].toString().toStdString(), track.algorithm)) {
+                rtnStatus.success = false;
+                rtnStatus.appendMessage(QString("unknown algorithm %1").arg(configMap["algorithm"].toString()));
+            }
+        }
+        readInt("downsampleFactor", track.downsampleFactor, 1);
+        readBool("refineFullRes", track.refineFullRes);
+        if (configMap.contains("fishVsBgMode")) {
+            if (!fishVsBgModeFromString(configMap["fishVsBgMode"].toString().toStdString(), track.fishVsBgMode)) {
+                rtnStatus.success = false;
+                rtnStatus.appendMessage(QString("unknown fishVsBgMode %1").arg(configMap["fishVsBgMode"].toString()));
+            }
+        }
+        readDouble("relativeThreshold", track.relativeThreshold);
+        readInt("backgroundThreshold", track.backgroundThreshold, 0);
+        readInt("minArea", track.minArea, 1);
+        if (configMap.contains("roiType")) {
+            QString roiType = configMap["roiType"].toString().toLower();
+            if (!fishRoiTypeFromString(roiType.toStdString(), track.roiType)) { rtnStatus.success = false; rtnStatus.appendMessage(QString("unknown roiType %1").arg(roiType)); }
+        }
+        readDouble("roiCenterX", track.roiCenterX);
+        readDouble("roiCenterY", track.roiCenterY);
+        readDouble("roiRadius", track.roiRadius);
+        readDouble("roiLeft", track.roiLeft);
+        readDouble("roiTop", track.roiTop);
+        readDouble("roiWidth", track.roiWidth);
+        readDouble("roiHeight", track.roiHeight);
+        readDouble("bgFadeTime", track.bgFadeTime);
+        readDouble("bgVideoInterval", bgVideoInterval);
+        readBool("headFromShape", track.headFromShape);
+        readInt("maxCandidates", track.maxCandidates, 1);
+        readDouble("speedScale", track.speedScale);
+        readInt("maskAdaptFrames", track.maskAdaptFrames, 1);
+        readDouble("maskUpdateLikelihood", track.maskUpdateLikelihood);
+        readInt("shiftTolerance", track.shiftTolerance, 0);
+        readInt("mergeCells", track.mergeCells, 0);
+        readInt("fillHoles", track.fillHoles, 0);
+        readDouble("maxArea", track.maxArea);
+        readDouble("maxAreaFactor", track.maxAreaFactor);
+        readDouble("shapeSigma", track.shapeSigma);
+        readDouble("areaSigma", track.areaSigma);
+        readDouble("positionNoise", track.positionNoise);
+        readBool("pathTracking", track.pathTracking);
+        readDouble("pathMissLikelihood", track.pathMissLikelihood);
+        readDouble("pathEnterLikelihood", track.pathEnterLikelihood);
+        readDouble("minLikelihood", track.minLikelihood);
+        readInt("maxTrackQueueLength", maxTrackQueueLength, 1);
+        readString("trackFilePath", trackFilePath);
+        readBool("showForeground", showForeground);
+        readInt("previewMaxSize", previewMaxSize, 64);
+        return rtnStatus;
+    }
+}

@@ -1,0 +1,1072 @@
+#include "fish_tracker.hpp"
+#include <opencv2/imgproc/imgproc.hpp>
+#include <opencv2/core/ocl.hpp>
+#include <algorithm>
+#include <cmath>
+
+namespace bias
+{
+    static const double FISH_PI = 3.14159265358979323846;
+
+    // Without a mask the head is taken from the shape only if the fish is clearly
+    // asymmetric along its axis
+    static const double MIN_SKEWNESS_FOR_HEAD = 0.15;
+
+    // Share of foreground pixels a block needs to count as foreground when a full
+    // resolution mask is scaled down (FISH_ALG_OPENCL), in gray levels of 255
+    static const int MIN_BLOCK_FOREGROUND = 64;
+
+    // The mask covers this many semi-major axes of the first fish along the fish
+    static const double MASK_LENGTH_IN_SEMI_AXES = 3.0;
+
+    // Spread of the area and of the elongation of the fish, as a standard deviation
+    // of the logarithm: 0.35 is a factor of about 1.4
+
+    // Head direction: the fish swims head first, which counts if it is faster than
+    // this share of the speed scale. The weight is relative to a difference of 1 in
+    // the similarity to the mask of the two directions.
+    static const double MIN_SPEED_FOR_HEAD = 0.25;
+    static const double HEAD_WEIGHT_MOTION = 0.5;
+    static const double HEAD_WEIGHT_SHAPE = 0.3;
+    static const double MIN_HEAD_VOTE = 0.02;
+
+    static const char* ALGORITHM_NAMES[N_FISH_TRACK_ALGORITHMS] = { "subsample", "resize_area", "full_res", "opencl" };
+    static const char* MODE_NAMES[N_FISH_VS_BG_MODES] = { "fish_darker_than_bg", "fish_brighter_than_bg", "fish_any_difference_bg" };
+
+    std::string fishTrackAlgorithmToString(FishTrackAlgorithm algorithm)
+    {
+        return ALGORITHM_NAMES[algorithm];
+    }
+
+    bool fishTrackAlgorithmFromString(const std::string& name, FishTrackAlgorithm& algorithm)
+    {
+        for (int i = 0; i < N_FISH_TRACK_ALGORITHMS; i++) {
+            if (name == ALGORITHM_NAMES[i]) {
+                algorithm = (FishTrackAlgorithm)i;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string fishVsBgModeToString(FishVsBgMode mode)
+    {
+        return MODE_NAMES[mode];
+    }
+
+    bool fishVsBgModeFromString(const std::string& name, FishVsBgMode& mode)
+    {
+        for (int i = 0; i < N_FISH_VS_BG_MODES; i++) {
+            if (name == MODE_NAMES[i]) {
+                mode = (FishVsBgMode)i;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static const char* ROI_NAMES[N_FISH_ROI_TYPES] = { "none", "circle", "rectangle" };
+
+    std::string fishRoiTypeToString(FishRoiType roiType)
+    {
+        return ROI_NAMES[roiType];
+    }
+
+    bool fishRoiTypeFromString(const std::string& name, FishRoiType& roiType)
+    {
+        for (int i = 0; i < N_FISH_ROI_TYPES; i++) {
+            if (name == ROI_NAMES[i]) {
+                roiType = (FishRoiType)i;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The background is updated in this many bands, one per frame
+    static const int N_BACKGROUND_BANDS = 64;
+
+    // Images a frame is compared with: a pixel is foreground if it is below lower or
+    // above upper. threshold is the difference a pixel needs. outside is 255 where
+    // nothing is to be found (outside of the ROI), or empty. The three results have
+    // to be allocated with the size of bg.
+    static void makeBounds(const cv::Mat& bg, const FishTrackParams& params, const cv::Mat& outside,
+            const cv::Mat& edge, const cv::Mat& bgLow, const cv::Mat& bgHigh,
+            cv::Mat lower, cv::Mat upper, cv::Mat threshold)
+    {
+        bg.convertTo(threshold, CV_8U, std::max(0.0, params.relativeThreshold));
+        cv::max(threshold, cv::Scalar(std::max(1, params.backgroundThreshold)), threshold);
+        if (!edge.empty()) {
+            cv::max(threshold, edge, threshold);
+        }
+        // saturating: a bound of 0 or 255 can never be passed
+        cv::subtract(bgLow.empty() ? bg : bgLow, threshold, lower);
+        cv::add(bgHigh.empty() ? bg : bgHigh, threshold, upper);
+        if (params.fishVsBgMode == FISH_DARKER_THAN_BG) {
+            upper.setTo(255);
+        }
+        if (params.fishVsBgMode == FISH_BRIGHTER_THAN_BG) {
+            lower.setTo(0);
+        }
+        if (!outside.empty()) {
+            lower.setTo(0, outside);
+            upper.setTo(255, outside);
+        }
+    }
+
+    // 255 outside of the ROI, empty without a ROI
+    static cv::Mat makeRoiOutside(cv::Size size, const FishTrackParams& params)
+    {
+        cv::Mat outside;
+        if (params.roiType == FISH_ROI_NONE) {
+            return outside;
+        }
+        outside = cv::Mat(size, CV_8U, cv::Scalar(255));
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            cv::circle(outside, cv::Point(cvRound(params.roiCenterX), cvRound(params.roiCenterY)),
+                    std::max(0, cvRound(params.roiRadius)), cv::Scalar(0), -1);
+        }
+        else {
+            cv::Rect rect(cvRound(params.roiLeft), cvRound(params.roiTop),
+                    std::max(0, cvRound(params.roiWidth)), std::max(0, cvRound(params.roiHeight)));
+            rect &= cv::Rect(0, 0, size.width, size.height);
+            if (rect.area() > 0) {
+                outside(rect).setTo(0);
+            }
+        }
+        return outside;
+    }
+
+    FishTracker::FishTracker()
+    {
+        ready_ = false;
+        maskScale_ = 1;
+        openCLFallback_ = false;
+        bandRows_ = 1;
+        nextBand_ = 0;
+        reset();
+    }
+
+    void FishTracker::setBackground(const cv::Mat& bgImage, const FishTrackParams& params)
+    {
+        ready_ = false;
+        params_ = params;
+        params_.downsampleFactor = std::max(1, params.downsampleFactor);
+        params_.maxCandidates = std::max(1, params.maxCandidates);
+        params_.maskAdaptFrames = std::max(1, params.maskAdaptFrames);
+        if (bgImage.empty() || bgImage.type() != CV_8UC1) {
+            return;
+        }
+        int n = params_.downsampleFactor;
+        if (bgImage.cols / n < 1 || bgImage.rows / n < 1) {
+            return;
+        }
+        imageSize_ = bgImage.size();
+        bgFull_ = bgImage.clone(); // it is changed as the background follows the scene
+        bgFull_.convertTo(bg16_, CV_16U, 256.0);
+        roiOutside_ = makeRoiOutside(imageSize_, params_);
+        cv::Size smallSize(bgImage.cols / n, bgImage.rows / n);
+        roiOutsideSmall_ = cv::Mat();
+        if (!roiOutside_.empty()) {
+            cv::resize(roiOutside_(cv::Rect(0, 0, smallSize.width * n, smallSize.height * n)), roiOutsideSmall_,
+                    smallSize, 0, 0, cv::INTER_NEAREST);
+        }
+        thresholdFull_.create(imageSize_, CV_8U);
+        edgeFull_.create(imageSize_, CV_8U);
+        lowerFull_.create(imageSize_, CV_8U);
+        upperFull_.create(imageSize_, CV_8U);
+        lowerSmall_.create(smallSize, CV_8U);
+        upperSmall_.create(smallSize, CV_8U);
+        rebuildBounds(0, imageSize_.height);
+
+        // bands of whole rows of the reduced image
+        bandRows_ = ((imageSize_.height / N_BACKGROUND_BANDS) / n + 1) * n;
+        int nBands = (imageSize_.height + bandRows_ - 1) / bandRows_;
+        bandTime_.assign(nBands, -1.0);
+        nextBand_ = 0;
+
+        // uploaded by the thread that tracks, with the first frame
+        lowerGpu_ = cv::UMat();
+        upperGpu_ = cv::UMat();
+        openCLFallback_ = false;
+        ready_ = true;
+    }
+
+    // Images the frames are compared with, for rows row0 to row1 - 1 of the
+    // background. row0 is a multiple of the reduction factor.
+    void FishTracker::rebuildBounds(int row0, int row1)
+    {
+        const int n = params_.downsampleFactor;
+        row1 = std::min(row1, imageSize_.height);
+        cv::Range rows(row0, row1);
+        cv::Mat outside = roiOutside_.empty() ? cv::Mat() : roiOutside_.rowRange(rows);
+        cv::Mat edge;
+        if (params_.edgeThreshold > 0.0) {
+            // gradient of the smoothed background, with a margin for the filters
+            const int margin = 4;
+            int r0 = std::max(0, row0 - margin);
+            int r1 = std::min(imageSize_.height, row1 + margin);
+            cv::Mat smooth, dx, dy, magnitude;
+            cv::GaussianBlur(bgFull_.rowRange(r0, r1), smooth, cv::Size(5, 5), 1.0);
+            cv::Sobel(smooth, dx, CV_32F, 1, 0, 3, 1.0 / 8.0);
+            cv::Sobel(smooth, dy, CV_32F, 0, 1, 3, 1.0 / 8.0);
+            cv::magnitude(dx, dy, magnitude);
+            // the largest gradient nearby: the edge moves by a few pixels
+            cv::dilate(magnitude, magnitude, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5)));
+            magnitude.rowRange(row0 - r0, row1 - r0).convertTo(edgeFull_.rowRange(rows), CV_8U, params_.edgeThreshold);
+            edge = edgeFull_.rowRange(rows);
+        }
+        cv::Mat bgLow, bgHigh;
+        if (params_.shiftTolerance > 0) {
+            // an edge of the background which moves by up to shiftTolerance pixels stays
+            // between the darkest and the brightest background pixel nearby
+            const int r = params_.shiftTolerance;
+            int r0 = std::max(0, row0 - r);
+            int r1 = std::min(imageSize_.height, row1 + r);
+            cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * r + 1, 2 * r + 1));
+            cv::Mat low, high;
+            cv::erode(bgFull_.rowRange(r0, r1), low, kernel);
+            cv::dilate(bgFull_.rowRange(r0, r1), high, kernel);
+            bgLow = low.rowRange(row0 - r0, row1 - r0);
+            bgHigh = high.rowRange(row0 - r0, row1 - r0);
+        }
+        makeBounds(bgFull_.rowRange(rows), params_, outside, edge, bgLow, bgHigh,
+                lowerFull_.rowRange(rows), upperFull_.rowRange(rows), thresholdFull_.rowRange(rows));
+
+        cv::Size smallSize = lowerSmall_.size();
+        int smallRow0 = row0 / n;
+        int smallRow1 = std::min(row1 / n, smallSize.height);
+        if (smallRow1 <= smallRow0) {
+            return;
+        }
+        if (params_.algorithm == FISH_ALG_RESIZE_AREA) {
+            cv::Mat bgSmall, thresholdSmall(smallRow1 - smallRow0, smallSize.width, CV_8U);
+            cv::Rect region(0, smallRow0 * n, smallSize.width * n, (smallRow1 - smallRow0) * n);
+            cv::resize(bgFull_(region), bgSmall, cv::Size(smallSize.width, smallRow1 - smallRow0), 0, 0, cv::INTER_AREA);
+            cv::Range smallRows(smallRow0, smallRow1);
+            cv::Mat outsideSmall = roiOutsideSmall_.empty() ? cv::Mat() : roiOutsideSmall_.rowRange(smallRows);
+            cv::Mat edgeSmall;
+            if (!edge.empty()) {
+                cv::resize(edgeFull_(region), edgeSmall, bgSmall.size(), 0, 0, cv::INTER_AREA);
+            }
+            makeBounds(bgSmall, params_, outsideSmall, edgeSmall, cv::Mat(), cv::Mat(),
+                    lowerSmall_.rowRange(smallRows), upperSmall_.rowRange(smallRows), thresholdSmall);
+        }
+        else {
+            // the same pixels as compareSmall takes from the frame
+            int offset = n / 2;
+            for (int y = smallRow0; y < smallRow1; y++) {
+                const uchar* lowerRow = lowerFull_.ptr<uchar>(y * n + offset);
+                const uchar* upperRow = upperFull_.ptr<uchar>(y * n + offset);
+                uchar* lowerSmallRow = lowerSmall_.ptr<uchar>(y);
+                uchar* upperSmallRow = upperSmall_.ptr<uchar>(y);
+                for (int x = 0; x < smallSize.width; x++) {
+                    lowerSmallRow[x] = lowerRow[x * n + offset];
+                    upperSmallRow[x] = upperRow[x * n + offset];
+                }
+            }
+        }
+    }
+
+    // Let the background follow the scene: each frame one band of rows is blended
+    // towards the frame, so that what does not move fades into the background within
+    // about bgFadeTime. The fish is left out. Blending is done at 16 bit, a step is
+    // far less than a gray level.
+    void FishTracker::updateBackground(const cv::Mat& frame, double timeStamp, const Candidate* fish)
+    {
+        if (params_.bgFadeTime <= 0.0 || bandTime_.empty()) {
+            return;
+        }
+        int band = nextBand_;
+        nextBand_ = (nextBand_ + 1) % (int)bandTime_.size();
+        double lastTime = bandTime_[band];
+        bandTime_[band] = timeStamp;
+        if (lastTime < 0.0 || timeStamp <= lastTime) {
+            return;
+        }
+        double alpha = 1.0 - std::exp(-(timeStamp - lastTime) / params_.bgFadeTime);
+        int row0 = band * bandRows_;
+        int row1 = std::min(row0 + bandRows_, imageSize_.height);
+        cv::Rect bandRect(0, row0, imageSize_.width, row1 - row0);
+
+        // the part of the band where the fish is keeps its background
+        cv::Rect fishRect;
+        cv::Mat fishBackground;
+        if (fish != nullptr) {
+            int pad = std::max(16, cvRound(0.5 * fish->ellipse.a));
+            fishRect = cv::Rect(cvRound(fish->originX) - pad, cvRound(fish->originY) - pad,
+                    cvRound(fish->blob.cols * fish->scale) + 2 * pad, cvRound(fish->blob.rows * fish->scale) + 2 * pad);
+            fishRect &= bandRect;
+            if (fishRect.area() > 0) {
+                fishBackground = bg16_(fishRect).clone();
+            }
+        }
+        cv::Mat frame16;
+        frame(bandRect).convertTo(frame16, CV_16U, 256.0);
+        cv::Mat band16 = bg16_(bandRect);
+        cv::addWeighted(band16, 1.0 - alpha, frame16, alpha, 0.0, band16);
+        if (!fishBackground.empty()) {
+            fishBackground.copyTo(bg16_(fishRect));
+        }
+        band16.convertTo(bgFull_(bandRect), CV_8U, 1.0 / 256.0);
+        rebuildBounds(row0, row1);
+        if (band == (int)bandTime_.size() - 1) {
+            // the copy on the GPU is stale, upload it again with the next frame
+            lowerGpu_ = cv::UMat();
+            upperGpu_ = cv::UMat();
+        }
+    }
+
+    const cv::Mat& FishTracker::getBackground() const
+    {
+        return bgFull_;
+    }
+
+    bool FishTracker::isReady() const
+    {
+        return ready_;
+    }
+
+    cv::Size FishTracker::getImageSize() const
+    {
+        return imageSize_;
+    }
+
+    const FishTrackParams& FishTracker::getParams() const
+    {
+        return params_;
+    }
+
+    void FishTracker::reset()
+    {
+        fishMask_ = cv::Mat();
+        fishMaskFrames_ = 0;
+        maskCellSize_ = 1.0;
+        meanLogArea_ = 0.0;
+        meanLogElongation_ = 0.0;
+        havePrev_ = false;
+        prevX_ = prevY_ = prevTheta_ = prevTime_ = prevA_ = 0.0;
+        haveAnchor_ = false;
+        haveFound_ = false;
+        lastFoundTime_ = 0.0;
+        lost_ = false;
+        pathStates_.clear();
+        pathInit_ = false;
+        pathMissCost_ = 0.0;
+        pathTime_ = 0.0;
+        anchorX_ = anchorY_ = anchorTime_ = 0.0;
+    }
+
+    const cv::Mat& FishTracker::getMask() const
+    {
+        return mask_;
+    }
+
+    int FishTracker::getMaskScale() const
+    {
+        return maskScale_;
+    }
+
+    const cv::Mat& FishTracker::getFishMask() const
+    {
+        return fishMask_;
+    }
+
+    int FishTracker::getFishMaskFrames() const
+    {
+        return fishMaskFrames_;
+    }
+
+    bool FishTracker::usedOpenCLFallback() const
+    {
+        return openCLFallback_;
+    }
+
+    // mask(y,x) = foreground at pixel (y*step + step/2, x*step + step/2) of the frame.
+    // Only these pixels of the frame are read.
+    void FishTracker::compareSmall(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,
+            int step, cv::Mat& mask) const
+    {
+        mask.create(lower.size(), CV_8U);
+        const int offset = step / 2;
+        const bool useLower = params_.fishVsBgMode != FISH_BRIGHTER_THAN_BG;
+        const bool useUpper = params_.fishVsBgMode != FISH_DARKER_THAN_BG;
+        cv::parallel_for_(cv::Range(0, mask.rows), [&](const cv::Range& range) {
+            for (int y = range.start; y < range.end; y++) {
+                const uchar* src = frame.ptr<uchar>(y * step + offset) + offset;
+                const uchar* lo = lower.ptr<uchar>(y);
+                const uchar* up = upper.ptr<uchar>(y);
+                uchar* dst = mask.ptr<uchar>(y);
+                const int cols = mask.cols;
+                if (useLower && useUpper) {
+                    for (int x = 0; x < cols; x++) {
+                        uchar v = src[x * step];
+                        dst[x] = (v < lo[x] || v > up[x]) ? 255 : 0;
+                    }
+                }
+                else if (useLower) {
+                    for (int x = 0; x < cols; x++) {
+                        dst[x] = (src[x * step] < lo[x]) ? 255 : 0;
+                    }
+                }
+                else {
+                    for (int x = 0; x < cols; x++) {
+                        dst[x] = (src[x * step] > up[x]) ? 255 : 0;
+                    }
+                }
+            }
+        });
+    }
+
+    // Foreground of a full resolution image or part of it, with OpenCV functions
+    static void compareFull(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,
+            FishVsBgMode mode, cv::Mat& mask)
+    {
+        if (mode == FISH_DARKER_THAN_BG) {
+            cv::compare(frame, lower, mask, cv::CMP_LT);
+        }
+        else if (mode == FISH_BRIGHTER_THAN_BG) {
+            cv::compare(frame, upper, mask, cv::CMP_GT);
+        }
+        else {
+            cv::Mat above;
+            cv::compare(frame, lower, mask, cv::CMP_LT);
+            cv::compare(frame, upper, above, cv::CMP_GT);
+            cv::bitwise_or(mask, above, mask);
+        }
+    }
+
+    // Compare the whole frame on the GPU and scale the mask down there, so that only
+    // the small mask comes back. Returns false if OpenCL can not be used.
+    bool FishTracker::compareOpenCL(const cv::Mat& frame, cv::Mat& mask)
+    {
+        try {
+            if (!cv::ocl::haveOpenCL()) {
+                return false;
+            }
+            cv::ocl::setUseOpenCL(true);
+            if (lowerGpu_.empty()) {
+                lowerFull_.copyTo(lowerGpu_);
+                upperFull_.copyTo(upperGpu_);
+            }
+            cv::UMat frameGpu, maskGpu, smallGpu;
+            frame.copyTo(frameGpu);
+            if (params_.fishVsBgMode == FISH_DARKER_THAN_BG) {
+                cv::compare(frameGpu, lowerGpu_, maskGpu, cv::CMP_LT);
+            }
+            else if (params_.fishVsBgMode == FISH_BRIGHTER_THAN_BG) {
+                cv::compare(frameGpu, upperGpu_, maskGpu, cv::CMP_GT);
+            }
+            else {
+                cv::UMat above;
+                cv::compare(frameGpu, lowerGpu_, maskGpu, cv::CMP_LT);
+                cv::compare(frameGpu, upperGpu_, above, cv::CMP_GT);
+                cv::bitwise_or(maskGpu, above, maskGpu);
+            }
+            int n = params_.downsampleFactor;
+            cv::Size smallSize(frame.cols / n, frame.rows / n);
+            cv::resize(maskGpu(cv::Rect(0, 0, smallSize.width * n, smallSize.height * n)), smallGpu,
+                    smallSize, 0, 0, cv::INTER_AREA);
+            cv::Mat small;
+            smallGpu.copyTo(small);
+            cv::compare(small, cv::Scalar(MIN_BLOCK_FOREGROUND), mask, cv::CMP_GE);
+            return true;
+        }
+        catch (const cv::Exception&) {
+            return false;
+        }
+    }
+
+    // Ellipse of one connected component. A pixel (x,y) of the labelled image is
+    // pixel (x*scale + offset.x/2, y*scale + offset.y/2) of the full image: the
+    // offset is given in half pixels to place the centre of a block.
+    bool FishTracker::fitBlob(const cv::Mat& labels, const cv::Rect& box, int label, int area,
+            double scale, cv::Point offset, Candidate& candidate) const
+    {
+        candidate.blob = labels(box) == label;
+        cv::Moments m = cv::moments(candidate.blob, true);
+        if (m.m00 <= 0.0) {
+            return false;
+        }
+        double cx = m.m10 / m.m00;
+        double cy = m.m01 / m.m00;
+        double mu20 = m.mu20 / m.m00;
+        double mu02 = m.mu02 / m.m00;
+        double mu11 = m.mu11 / m.m00;
+        double common = std::sqrt((mu20 - mu02) * (mu20 - mu02) + 4.0 * mu11 * mu11);
+        double lambda1 = (mu20 + mu02 + common) / 2.0;
+        double lambda2 = std::max(0.0, (mu20 + mu02 - common) / 2.0);
+
+        candidate.scale = scale;
+        candidate.originX = box.x * scale + 0.5 * offset.x;
+        candidate.originY = box.y * scale + 0.5 * offset.y;
+        FishEllipse& ell = candidate.ellipse;
+        ell.found = true;
+        ell.x = candidate.originX + cx * scale;
+        ell.y = candidate.originY + cy * scale;
+        ell.a = 2.0 * std::sqrt(lambda1) * scale;
+        ell.b = 2.0 * std::sqrt(lambda2) * scale;
+        ell.theta = 0.5 * std::atan2(2.0 * mu11, mu20 - mu02);
+        ell.area = area * scale * scale;
+
+        // third moment along the major axis: positive if the blob thins out towards theta
+        candidate.skewness = 0.0;
+        if (lambda1 > 0.0) {
+            double c = std::cos(ell.theta);
+            double s = std::sin(ell.theta);
+            double m3 = c * c * c * m.mu30 + 3.0 * c * c * s * m.mu21 + 3.0 * c * s * s * m.mu12 + s * s * s * m.mu03;
+            candidate.skewness = (m3 / m.m00) / std::pow(lambda1, 1.5);
+        }
+        return true;
+    }
+
+    // The largest blobs of the foreground mask, largest first. With refine each is
+    // fitted again at full resolution in a box around it.
+    // Largest area a candidate may have, in pixels of the full image; 0: no limit
+    double FishTracker::maxCandidateArea() const
+    {
+        double limit = params_.maxArea > 0.0 ? params_.maxArea : 0.0;
+        if (params_.maxAreaFactor > 0.0 && fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES) {
+            double byFish = params_.maxAreaFactor * std::exp(meanLogArea_);
+            limit = limit > 0.0 ? std::min(limit, byFish) : byFish;
+        }
+        return limit;
+    }
+
+    void FishTracker::findCandidates(const cv::Mat& frame, const cv::Mat& mask, double scale, cv::Point offset,
+            double minAreaMask, bool refine, double timeStamp, std::vector<Candidate>& candidates) const
+    {
+        candidates.clear();
+        cv::Mat labels, stats, centroids;
+        cv::Mat merged = mask;
+        if (params_.mergeCells > 0) {
+            int size = 2 * params_.mergeCells + 1;
+            cv::dilate(mask, merged, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(size, size)));
+        }
+        int nLabels = cv::connectedComponentsWithStats(merged, labels, stats, centroids, 8, CV_32S);
+        // foreground cells of each blob, without the cells added to merge them
+        std::vector<int> cells(nLabels, 0);
+        if (params_.mergeCells > 0) {
+            for (int y = 0; y < mask.rows; y++) {
+                const uchar* m = mask.ptr<uchar>(y);
+                const int* l = labels.ptr<int>(y);
+                for (int x = 0; x < mask.cols; x++) {
+                    if (m[x]) cells[l[x]]++;
+                }
+            }
+        }
+        else {
+            for (int i = 1; i < nLabels; i++) cells[i] = stats.at<int>(i, cv::CC_STAT_AREA);
+        }
+        double maxArea = maxCandidateArea();
+        // the small mask misses the border of the fish: a blob may be somewhat larger
+        double maxCells = maxArea > 0.0 ? 1.5 * maxArea / (scale * scale) : 0.0;
+
+        // which blobs to look at: by default the largest; near the fish once it is known
+        bool byDistance = params_.rankByDistance && havePrev_ && timeStamp > prevTime_;
+        double reach = 0.0;
+        if (byDistance) {
+            // how far the fish may have swum (soft), at least a body length
+            reach = std::max(2.0 * prevA_, params_.speedScale * (timeStamp - prevTime_));
+        }
+        std::vector<std::pair<double, int>> blobs; // priority, label
+        for (int i = 1; i < nLabels; i++) {
+            int area = cells[i];
+            if (area < minAreaMask || (maxCells > 0.0 && area > maxCells)) {
+                continue;
+            }
+            double priority = area;
+            if (byDistance) {
+                double cx = (centroids.at<double>(i, 0) + 0.5) * scale;
+                double cy = (centroids.at<double>(i, 1) + 0.5) * scale;
+                double d = std::hypot(cx - prevX_, cy - prevY_) / reach;
+                priority = std::exp(-0.5 * d * d);
+                if (fishMaskFrames_ > 0) {
+                    double dArea = (std::log(area * scale * scale) - meanLogArea_) / (3.0 * params_.shapeSigma);
+                    priority *= std::exp(-0.5 * dArea * dArea);
+                }
+            }
+            blobs.push_back(std::make_pair(priority, i));
+        }
+        size_t nKeep = std::min(blobs.size(), (size_t)params_.maxCandidates);
+        std::partial_sort(blobs.begin(), blobs.begin() + nKeep, blobs.end(),
+                [](const std::pair<double, int>& a, const std::pair<double, int>& b) { return a.first > b.first; });
+        if (byDistance && fishMaskFrames_ > 0 && blobs.size() > nKeep && params_.globalCandidates > 0) {
+            // and the blobs most like the fish in size anywhere, to find it again when it was lost
+            size_t nGlobal = std::min(blobs.size() - nKeep, (size_t)params_.globalCandidates);
+            for (size_t k = nKeep; k < blobs.size(); k++) {
+                double dArea = std::log(cells[blobs[k].second] * scale * scale) - meanLogArea_;
+                blobs[k].first = -std::abs(dArea);
+            }
+            std::partial_sort(blobs.begin() + nKeep, blobs.begin() + nKeep + nGlobal, blobs.end(),
+                    [](const std::pair<double, int>& a, const std::pair<double, int>& b) { return a.first > b.first; });
+            nKeep += nGlobal;
+        }
+
+        for (size_t k = 0; k < nKeep; k++) {
+            int label = blobs[k].second;
+            cv::Rect box(stats.at<int>(label, cv::CC_STAT_LEFT), stats.at<int>(label, cv::CC_STAT_TOP),
+                    stats.at<int>(label, cv::CC_STAT_WIDTH), stats.at<int>(label, cv::CC_STAT_HEIGHT));
+            Candidate candidate;
+            bool ok = false;
+            if (refine && params_.mergeCells > 0) {
+                // all foreground pixels of the merged blob, at full resolution
+                int n = (int)scale;
+                cv::Rect boxP(box.x - 1, box.y - 1, box.width + 2, box.height + 2);
+                boxP &= cv::Rect(0, 0, labels.cols, labels.rows);
+                cv::Mat select = labels(boxP) == label;
+                cv::dilate(select, select, cv::Mat());
+                cv::Mat selectFull;
+                cv::resize(select, selectFull, cv::Size(boxP.width * n, boxP.height * n), 0, 0, cv::INTER_NEAREST);
+                cv::Rect fullBox(boxP.x * n, boxP.y * n, boxP.width * n, boxP.height * n);
+                cv::Rect clipped = fullBox & cv::Rect(0, 0, frame.cols, frame.rows);
+                cv::Mat boxMask;
+                compareFull(frame(clipped), lowerFull_(clipped), upperFull_(clipped), params_.fishVsBgMode, boxMask);
+                cv::bitwise_and(boxMask, selectFull(cv::Rect(clipped.x - fullBox.x, clipped.y - fullBox.y,
+                        clipped.width, clipped.height)), boxMask);
+                if (params_.fillHoles > 0) {
+                    // the outline of the fish: over some backgrounds only its edges differ
+                    int size = 2 * params_.fillHoles + 1;
+                    cv::morphologyEx(boxMask, boxMask, cv::MORPH_CLOSE,
+                            cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(size, size)));
+                    cv::Mat outside(boxMask.rows + 2, boxMask.cols + 2, CV_8U, cv::Scalar(0));
+                    boxMask.copyTo(outside(cv::Rect(1, 1, boxMask.cols, boxMask.rows)));
+                    cv::floodFill(outside, cv::Point(0, 0), cv::Scalar(128));
+                    cv::Mat holes = outside(cv::Rect(1, 1, boxMask.cols, boxMask.rows)) == 0;
+                    boxMask.setTo(255, holes);
+                }
+                int area = cv::countNonZero(boxMask);
+                if (area >= params_.minArea && (maxArea <= 0.0 || area <= maxArea)) {
+                    cv::Rect blobBox = cv::boundingRect(boxMask);
+                    ok = fitBlob(boxMask, blobBox, 255, area, 1.0, cv::Point(2 * clipped.x, 2 * clipped.y), candidate);
+                }
+            }
+            else if (refine) {
+                int n = (int)scale;
+                int pad = 2 * n;
+                cv::Rect fullBox(box.x * n - pad, box.y * n - pad, box.width * n + 2 * pad, box.height * n + 2 * pad);
+                fullBox &= cv::Rect(0, 0, frame.cols, frame.rows);
+                cv::Mat boxMask, boxLabels, boxStats, boxCentroids;
+                compareFull(frame(fullBox), lowerFull_(fullBox), upperFull_(fullBox), params_.fishVsBgMode, boxMask);
+                int nBoxLabels = cv::connectedComponentsWithStats(boxMask, boxLabels, boxStats, boxCentroids, 8, CV_32S);
+                int best = 0;
+                int bestArea = 0;
+                for (int i = 1; i < nBoxLabels; i++) {
+                    int area = boxStats.at<int>(i, cv::CC_STAT_AREA);
+                    if (area > bestArea) {
+                        bestArea = area;
+                        best = i;
+                    }
+                }
+                if (best != 0 && bestArea >= params_.minArea) {
+                    cv::Rect blobBox(boxStats.at<int>(best, cv::CC_STAT_LEFT), boxStats.at<int>(best, cv::CC_STAT_TOP),
+                            boxStats.at<int>(best, cv::CC_STAT_WIDTH), boxStats.at<int>(best, cv::CC_STAT_HEIGHT));
+                    ok = fitBlob(boxLabels, blobBox, best, bestArea, 1.0,
+                            cv::Point(2 * fullBox.x, 2 * fullBox.y), candidate);
+                }
+            }
+            else {
+                ok = fitBlob(labels, box, label, blobs[k].first, scale, offset, candidate);
+            }
+            if (!ok) {
+                continue;
+            }
+            // contrast: mean difference to the background, relative to the threshold
+            if (candidate.scale == 1.0) {
+                cv::Rect region(cvRound(candidate.originX), cvRound(candidate.originY),
+                        candidate.blob.cols, candidate.blob.rows);
+                cv::Mat diff;
+                cv::absdiff(frame(region), bgFull_(region), diff);
+                double meanDiff = cv::mean(diff, candidate.blob)[0];
+                double meanThreshold = cv::mean(thresholdFull_(region), candidate.blob)[0];
+                candidate.contrast = meanThreshold > 0.0 ? meanDiff / meanThreshold : 1.0;
+            }
+            candidates.push_back(candidate);
+        }
+    }
+
+    // The pixels of a candidate in the frame of the fish mask: centred, with theta
+    // pointing to the right. aligned is MASK_HEIGHT x MASK_WIDTH, 255 where the
+    // candidate is.
+    void FishTracker::sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const
+    {
+        aligned.create(MASK_HEIGHT, MASK_WIDTH, CV_8U);
+        const double c = std::cos(theta);
+        const double s = std::sin(theta);
+        const cv::Mat& blob = candidate.blob;
+        for (int v = 0; v < MASK_HEIGHT; v++) {
+            uchar* row = aligned.ptr<uchar>(v);
+            double across = (v - MASK_HEIGHT / 2 + 0.5) * maskCellSize_;
+            for (int u = 0; u < MASK_WIDTH; u++) {
+                double along = (u - MASK_WIDTH / 2 + 0.5) * maskCellSize_;
+                double px = candidate.ellipse.x + along * c - across * s;
+                double py = candidate.ellipse.y + along * s + across * c;
+                int bx = cvRound((px - candidate.originX) / candidate.scale);
+                int by = cvRound((py - candidate.originY) / candidate.scale);
+                bool inside = bx >= 0 && by >= 0 && bx < blob.cols && by < blob.rows;
+                row[u] = inside ? blob.at<uchar>(by, bx) : 0;
+            }
+        }
+    }
+
+    // Overlap of the pixels of a candidate with the fish mask, between 0 and 1: the
+    // sum of the smaller of the two values of each cell over the sum of the larger
+    double FishTracker::maskSimilarity(const cv::Mat& aligned) const
+    {
+        double sumMin = 0.0;
+        double sumMax = 0.0;
+        for (int v = 0; v < MASK_HEIGHT; v++) {
+            const uchar* row = aligned.ptr<uchar>(v);
+            const float* maskRow = fishMask_.ptr<float>(v);
+            for (int u = 0; u < MASK_WIDTH; u++) {
+                float value = row[u] ? 1.0f : 0.0f;
+                sumMin += std::min(value, maskRow[u]);
+                sumMax += std::max(value, maskRow[u]);
+            }
+        }
+        return sumMax > 0.0 ? sumMin / sumMax : 0.0;
+    }
+
+    void FishTracker::scoreCandidate(Candidate& candidate, double timeStamp) const
+    {
+        const FishEllipse& ell = candidate.ellipse;
+
+        // contrast: 0.4 just above the threshold, 0.8 at twice the threshold
+        double likelihoodContrast = 1.0;
+        if (candidate.scale == 1.0) {
+            likelihoodContrast = std::min(1.0, std::max(0.0, 1.0 - std::exp(-(candidate.contrast - 0.5))));
+        }
+
+        double likelihoodArea = 1.0;
+        double likelihoodElongation = 1.0;
+        candidate.likelihoodMask = 0.0;
+        if (fishMaskFrames_ > 0) {
+            double dArea = (std::log(std::max(1.0, ell.area)) - meanLogArea_) / params_.areaSigma;
+            likelihoodArea = std::exp(-0.5 * dArea * dArea);
+            double elongation = ell.a / std::max(0.5, ell.b);
+            double dElongation = (std::log(elongation) - meanLogElongation_) / params_.shapeSigma;
+            likelihoodElongation = std::exp(-0.5 * dElongation * dElongation);
+
+            cv::Mat aligned, flipped;
+            sampleAligned(candidate, ell.theta, aligned);
+            cv::flip(aligned, flipped, -1); // the same pixels with the head at theta + pi
+            candidate.simKeep = maskSimilarity(aligned);
+            candidate.simFlip = maskSimilarity(flipped);
+            candidate.likelihoodMask = std::max(candidate.simKeep, candidate.simFlip);
+        }
+
+        // a fish can not be far from where it was in the frame before
+        double likelihoodDistance = 1.0;
+        if (havePrev_ && !lost_ && timeStamp > prevTime_ && params_.speedScale > 0.0) {
+            // the centre of the blob jitters by a few pixels from frame to frame
+            double moved = std::max(0.0, std::hypot(ell.x - prevX_, ell.y - prevY_) - params_.positionNoise);
+            double speed = moved / (timeStamp - prevTime_);
+            double d = speed / params_.speedScale;
+            likelihoodDistance = std::exp(-0.5 * d * d);
+            // a soft penalty: a candidate much more like the fish than those nearby may be
+            // the fish even far away, when the one followed so far was something else
+            likelihoodDistance = std::max(likelihoodDistance, params_.distanceFloor);
+        }
+        candidate.likelihoodDistance = likelihoodDistance;
+
+        candidate.likelihoodFish = likelihoodContrast * likelihoodArea * likelihoodElongation * likelihoodDistance;
+        candidate.ellipse.likelihoodContrast = likelihoodContrast;
+        candidate.ellipse.likelihoodArea = likelihoodArea;
+        candidate.ellipse.likelihoodElongation = likelihoodElongation;
+        candidate.ellipse.likelihoodDistance = likelihoodDistance;
+        if (fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES) {
+            candidate.likelihood = candidate.likelihoodFish * candidate.likelihoodMask;
+        }
+        else {
+            candidate.likelihood = candidate.likelihoodFish;
+        }
+    }
+
+    // Path tracking: every candidate of this frame is the end of the cheapest path
+    // through the candidates of the frames before (or of a path which ends with the
+    // fish not being visible). The cost of a candidate is -log of its likelihood without
+    // the distance; a step costs by how far it is for the time between the frames.
+    // Returns the candidate at the end of the cheapest path, or -1 if the cheapest
+    // path is the one in which the fish is not visible now.
+    int FishTracker::updatePaths(const std::vector<Candidate>& candidates, double timeStamp)
+    {
+        const double missCost = -std::log(std::max(1e-12, params_.pathMissLikelihood));
+        const double enterCost = -std::log(std::max(1e-12, params_.pathEnterLikelihood));
+        double minPrev = 1e300;
+        for (const PathState& s : pathStates_) minPrev = std::min(minPrev, s.cost);
+        double dt = pathInit_ ? std::max(1e-3, timeStamp - pathTime_) : 1e-3;
+        double reach = std::max(1e-6, params_.speedScale * dt);
+
+        std::vector<PathState> next(candidates.size());
+        for (size_t k = 0; k < candidates.size(); k++) {
+            const Candidate& c = candidates[k];
+            const FishEllipse& e = c.ellipse;
+            double shape = e.likelihoodContrast * e.likelihoodArea * e.likelihoodElongation * c.likelihoodMask;
+            double emission = -std::log(std::max(1e-12, shape));
+            // in the first frame the fish may be anywhere: appearing costs nothing yet
+            double cost = pathInit_ ? pathMissCost_ + enterCost : 0.0;
+            for (const PathState& s : pathStates_) {
+                double moved = std::max(0.0, std::hypot(e.x - s.x, e.y - s.y) - params_.positionNoise);
+                double d = moved / reach;
+                cost = std::min(cost, s.cost + 0.5 * d * d);
+            }
+            next[k].x = e.x;
+            next[k].y = e.y;
+            next[k].cost = cost + emission;
+        }
+        double nextMiss = (pathInit_ ? std::min(pathMissCost_, minPrev) : 0.0) + missCost;
+
+        int chosen = -1;
+        double lowest = nextMiss;
+        for (size_t k = 0; k < next.size(); k++) {
+            if (next[k].cost < lowest) {
+                lowest = next[k].cost;
+                chosen = (int)k;
+            }
+        }
+        // only the differences count; this keeps the numbers small
+        for (PathState& s : next) s.cost -= lowest;
+        pathMissCost_ = nextMiss - lowest;
+        pathStates_ = next;
+        pathTime_ = timeStamp;
+        pathInit_ = true;
+        return chosen;
+    }
+
+    // true if the candidate may be cut by the border of the image or of the ROI
+    bool FishTracker::touchesWall(const Candidate& candidate) const
+    {
+        double margin = candidate.scale + 1.0;
+        double x0 = candidate.originX - 0.5 * candidate.scale;
+        double y0 = candidate.originY - 0.5 * candidate.scale;
+        double x1 = x0 + candidate.blob.cols * candidate.scale;
+        double y1 = y0 + candidate.blob.rows * candidate.scale;
+        if (x0 < margin || y0 < margin || x1 > imageSize_.width - margin || y1 > imageSize_.height - margin) {
+            return true;
+        }
+        if (params_.roiType == FISH_ROI_RECTANGLE) {
+            if (x0 < params_.roiLeft + margin || y0 < params_.roiTop + margin
+                    || x1 > params_.roiLeft + params_.roiWidth - margin || y1 > params_.roiTop + params_.roiHeight - margin) {
+                return true;
+            }
+        }
+        if (params_.roiType == FISH_ROI_CIRCLE) {
+            double fromCentre = std::hypot(candidate.ellipse.x - params_.roiCenterX, candidate.ellipse.y - params_.roiCenterY);
+            if (fromCentre + candidate.ellipse.a > params_.roiRadius) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    FishEllipse FishTracker::track(const cv::Mat& frame, double timeStamp)
+    {
+        FishEllipse result;
+        result.maskFrames = fishMaskFrames_;
+        if (!ready_ || frame.size() != imageSize_ || frame.type() != CV_8UC1) {
+            return result;
+        }
+        const int n = params_.downsampleFactor;
+        FishTrackAlgorithm algorithm = params_.algorithm;
+        if (n == 1 && algorithm != FISH_ALG_OPENCL) {
+            algorithm = FISH_ALG_FULL_RES;
+        }
+
+        // 1. foreground mask
+        double scale = n;
+        cv::Point offset(n - 1, n - 1); // centre of a mask pixel in the full image, in half pixels
+        bool refine = params_.refineFullRes;
+        if (algorithm == FISH_ALG_OPENCL) {
+            if (!compareOpenCL(frame, mask_)) {
+                openCLFallback_ = true;
+                algorithm = FISH_ALG_SUBSAMPLE;
+            }
+        }
+        if (algorithm == FISH_ALG_FULL_RES) {
+            compareFull(frame, lowerFull_, upperFull_, params_.fishVsBgMode, mask_);
+            scale = 1.0;
+            offset = cv::Point(0, 0);
+            refine = false;
+        }
+        else if (algorithm == FISH_ALG_SUBSAMPLE) {
+            compareSmall(frame, lowerSmall_, upperSmall_, n, mask_);
+            offset = cv::Point(2 * (n / 2), 2 * (n / 2));
+        }
+        else if (algorithm == FISH_ALG_RESIZE_AREA) {
+            cv::Size smallSize = lowerSmall_.size();
+            cv::resize(frame(cv::Rect(0, 0, smallSize.width * n, smallSize.height * n)), smallFrame_,
+                    smallSize, 0, 0, cv::INTER_AREA);
+            compareFull(smallFrame_, lowerSmall_, upperSmall_, params_.fishVsBgMode, mask_);
+        }
+        maskScale_ = (int)scale;
+
+        // 2. candidates. The small mask misses the border of the fish, so half the
+        // area is enough there if the candidates are fitted at full resolution.
+        double minAreaMask = std::max(1.0, (refine ? 0.5 : 1.0) * params_.minArea / (scale * scale));
+        std::vector<Candidate> candidates;
+        findCandidates(frame, mask_, scale, offset, minAreaMask, refine, timeStamp, candidates);
+        lastCandidates_.clear();
+        if (candidates.empty()) {
+            if (params_.pathTracking && fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES) {
+                updatePaths(candidates, timeStamp);
+            }
+            updateBackground(frame, timeStamp, nullptr);
+            return result;
+        }
+
+        // 3. likelihoods; without a mask the largest candidate is the fish
+        const bool useMask = fishMaskFrames_ >= MASK_BOOTSTRAP_FRAMES;
+        // lost: not found for a while. Then the distance does not count, but the fish
+        // needs a higher likelihood to be taken as the fish again.
+        lost_ = useMask && params_.acquireLikelihood > 0.0
+                && (!haveFound_ || timeStamp - lastFoundTime_ > params_.lostAfter);
+        size_t best = 0;
+        for (size_t i = 0; i < candidates.size(); i++) {
+            scoreCandidate(candidates[i], timeStamp);
+            if (useMask) {
+                if (candidates[i].likelihood > candidates[best].likelihood) best = i;
+            }
+            else {
+                // a blob cut by the wall never updates the mask, so it must not be chosen
+                // while the mask is built, if there is another candidate
+                bool wall = touchesWall(candidates[i]);
+                bool bestWall = touchesWall(candidates[best]);
+                if ((bestWall && !wall) || (wall == bestWall && candidates[i].ellipse.area > candidates[best].ellipse.area)) best = i;
+            }
+        }
+        lastCandidates_.clear();
+        for (const Candidate& c : candidates) {
+            FishEllipse e = c.ellipse;
+            e.likelihoodFish = c.likelihoodFish;
+            e.likelihoodMask = c.likelihoodMask;
+            e.likelihood = c.likelihood;
+            lastCandidates_.push_back(e);
+        }
+        bool pathMiss = false;
+        if (params_.pathTracking && useMask) {
+            int chosen = updatePaths(candidates, timeStamp);
+            if (chosen < 0) {
+                pathMiss = true;
+            }
+            else {
+                best = (size_t)chosen;
+            }
+        }
+        Candidate& fish = candidates[best];
+        if (pathMiss || (!(params_.pathTracking && useMask)
+                && fish.likelihood < (lost_ ? params_.acquireLikelihood : params_.minLikelihood))) {
+            // nothing here is the fish (hidden, or lost): keep the last position
+            updateBackground(frame, timeStamp, nullptr);
+            return result;
+        }
+        result = fish.ellipse;
+        haveFound_ = true;
+        lastFoundTime_ = timeStamp;
+        result.likelihoodFish = fish.likelihoodFish;
+        result.likelihoodMask = fish.likelihoodMask;
+        result.likelihood = fish.likelihood;
+
+        // Head: the ellipse gives the axis of the fish, not which end is the head.
+        // A positive vote keeps theta, a negative one turns it around.
+        double vote = 0.0;
+        if (useMask) {
+            vote += fish.simKeep - fish.simFlip;
+        }
+        else if (params_.headFromShape && std::abs(fish.skewness) > MIN_SKEWNESS_FOR_HEAD) {
+            // seen from above a fish is heavy at the head and thins out to the tail
+            vote += fish.skewness > 0.0 ? -HEAD_WEIGHT_SHAPE : HEAD_WEIGHT_SHAPE;
+        }
+        if (havePrev_ && timeStamp > prevTime_ && params_.speedScale > 0.0) {
+            double dx = result.x - prevX_;
+            double dy = result.y - prevY_;
+            double speed = std::hypot(dx, dy) / (timeStamp - prevTime_);
+            if (speed > MIN_SPEED_FOR_HEAD * params_.speedScale) {
+                vote += HEAD_WEIGHT_MOTION * std::cos(result.theta - std::atan2(dy, dx));
+            }
+        }
+        bool flip = vote < 0.0;
+        if (std::abs(vote) < MIN_HEAD_VOTE && havePrev_) {
+            // nothing to go by: the direction closest to the previous frame
+            flip = std::abs(std::remainder(result.theta - prevTheta_, 2.0 * FISH_PI)) > FISH_PI / 2.0;
+        }
+        if (flip) {
+            result.theta += FISH_PI;
+        }
+        result.theta = std::remainder(result.theta, 2.0 * FISH_PI);
+
+        // 4. learn from this frame
+        bool good = params_.learnFromContinuity
+                ? (fish.likelihoodDistance >= 0.5 && fish.likelihoodMask >= params_.maskUpdateLikelihood)
+                : fish.likelihood >= params_.maskUpdateLikelihood;
+        bool learn = (!useMask || good) && !touchesWall(fish);
+        if (learn) {
+            if (fishMaskFrames_ == 0) {
+                maskCellSize_ = std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * result.a / MASK_WIDTH);
+                fishMask_ = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+            }
+            cv::Mat aligned, alignedFloat;
+            sampleAligned(fish, result.theta, aligned);
+            aligned.convertTo(alignedFloat, CV_32F, 1.0 / 255.0);
+            double alpha = 1.0 / std::min(fishMaskFrames_ + 1, params_.maskAdaptFrames);
+            cv::addWeighted(fishMask_, 1.0 - alpha, alignedFloat, alpha, 0.0, fishMask_);
+            double logArea = std::log(std::max(1.0, result.area));
+            double logElongation = std::log(result.a / std::max(0.5, result.b));
+            meanLogArea_ = (1.0 - alpha) * meanLogArea_ + alpha * logArea;
+            meanLogElongation_ = (1.0 - alpha) * meanLogElongation_ + alpha * logElongation;
+            fishMaskFrames_++;
+        }
+        result.maskFrames = fishMaskFrames_;
+
+        // The fish keeps its background, so that it does not fade while it rests. If
+        // it has not left its place for longer than the fade time it fades like
+        // everything else: this also ends tracking of something which is not a fish.
+        if (!haveAnchor_ || std::hypot(result.x - anchorX_, result.y - anchorY_) > 2.0 * result.a) {
+            haveAnchor_ = true;
+            anchorX_ = result.x;
+            anchorY_ = result.y;
+            anchorTime_ = timeStamp;
+        }
+        bool protect = timeStamp - anchorTime_ < params_.bgFadeTime;
+        updateBackground(frame, timeStamp, protect ? &fish : nullptr);
+
+        // only a sure fish is where the next one is looked for: a doubtful one which
+        // is something else would otherwise pull the search away from the fish
+        if (!useMask || fish.likelihood >= params_.confirmLikelihood) {
+            havePrev_ = true;
+            prevX_ = result.x;
+            prevY_ = result.y;
+            prevTheta_ = result.theta;
+            prevTime_ = timeStamp;
+            prevA_ = result.a;
+        }
+        return result;
+    }
+
+    cv::Mat medianOfImages(const std::vector<cv::Mat>& images)
+    {
+        cv::Mat median;
+        if (images.empty()) {
+            return median;
+        }
+        const int n = (int)images.size();
+        median.create(images[0].size(), CV_8UC1);
+        cv::parallel_for_(cv::Range(0, median.rows), [&](const cv::Range& range) {
+            std::vector<uchar> values(n);
+            std::vector<const uchar*> rows(n);
+            for (int y = range.start; y < range.end; y++) {
+                for (int i = 0; i < n; i++) {
+                    rows[i] = images[i].ptr<uchar>(y);
+                }
+                uchar* dst = median.ptr<uchar>(y);
+                for (int x = 0; x < median.cols; x++) {
+                    for (int i = 0; i < n; i++) {
+                        values[i] = rows[i][x];
+                    }
+                    std::nth_element(values.begin(), values.begin() + n / 2, values.end());
+                    dst[x] = values[n / 2];
+                }
+            }
+        });
+        return median;
+    }
+}

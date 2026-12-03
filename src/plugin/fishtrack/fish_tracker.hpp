@@ -1,0 +1,292 @@
+#ifndef FISH_TRACKER_HPP
+#define FISH_TRACKER_HPP
+
+// Tracking of one fish by background subtraction, made to keep up with the frame
+// rate of a large camera image. This file depends on OpenCV only (no Qt), so the
+// tracker can be tested and timed outside of BIAS (see test_fish_tracker.cpp).
+//
+// Each frame:
+//  1. Foreground: pixels which differ from the background image by a fraction of
+//     the background brightness (and at least a few gray levels). This is done on
+//     a reduced image, see FishTrackAlgorithm.
+//  2. Candidates: the largest blobs of the foreground, each fitted at full
+//     resolution in a box around it.
+//  3. Two likelihoods per candidate, each between 0 and 1:
+//      - "fish": contrast to the background, area and elongation compared with
+//        the running average of the fish, and the distance from the last position
+//        compared with what a fish can swim in the time between the frames;
+//      - "mask": similarity of the shape to the fish mask, the running average of
+//        the fish pixels with the fish centred and turned head to the right.
+//     The candidate with the highest product is the fish.
+//  4. Frames with a high product, in which the fish is not cut by the wall, update
+//     the mask and the running averages.
+// For the first frames of a capture there is no mask, the largest blob is the fish.
+
+#include <opencv2/core/core.hpp>
+#include <string>
+#include <vector>
+
+namespace bias
+{
+    // How the foreground is found in the frame
+    enum FishTrackAlgorithm
+    {
+        // every n-th pixel of every n-th row is compared with the background
+        FISH_ALG_SUBSAMPLE,
+        // the frame is scaled down with averaging (cv::resize, INTER_AREA), then compared
+        FISH_ALG_RESIZE_AREA,
+        // the whole frame is compared at full resolution
+        FISH_ALG_FULL_RES,
+        // the whole frame is compared on the GPU (OpenCL), the result is scaled down
+        FISH_ALG_OPENCL
+    };
+    const int N_FISH_TRACK_ALGORITHMS = 4;
+
+    enum FishVsBgMode { FISH_DARKER_THAN_BG, FISH_BRIGHTER_THAN_BG, FISH_ANY_DIFFERENCE_BG };
+    const int N_FISH_VS_BG_MODES = 3;
+
+    enum FishRoiType { FISH_ROI_NONE, FISH_ROI_CIRCLE, FISH_ROI_RECTANGLE };
+    const int N_FISH_ROI_TYPES = 3;
+
+    std::string fishRoiTypeToString(FishRoiType roiType);
+    bool fishRoiTypeFromString(const std::string& name, FishRoiType& roiType);
+    std::string fishTrackAlgorithmToString(FishTrackAlgorithm algorithm);
+    bool fishTrackAlgorithmFromString(const std::string& name, FishTrackAlgorithm& algorithm);
+    std::string fishVsBgModeToString(FishVsBgMode mode);
+    bool fishVsBgModeFromString(const std::string& name, FishVsBgMode& mode);
+
+    struct FishTrackParams
+    {
+        FishTrackAlgorithm algorithm = FISH_ALG_SUBSAMPLE;
+        int downsampleFactor = 8;     // n for the algorithms that work on a smaller image
+        bool refineFullRes = true;    // fit the candidates at full resolution in a box around them
+        FishVsBgMode fishVsBgMode = FISH_ANY_DIFFERENCE_BG;
+        // A pixel is foreground if it differs from the background by this fraction of
+        // the background brightness, and by at least backgroundThreshold gray levels
+        double relativeThreshold = 0.15;
+        int backgroundThreshold = 12;
+        int minArea = 200;            // minimum area of the fish, in pixels of the full image
+        FishRoiType roiType = FISH_ROI_NONE; // only look for the fish inside a circle or rectangle
+        double roiCenterX = 0.0;      // circle
+        double roiCenterY = 0.0;
+        double roiRadius = 0.0;
+        double roiLeft = 0.0;         // rectangle
+        double roiTop = 0.0;
+        double roiWidth = 0.0;
+        double roiHeight = 0.0;
+        bool headFromShape = true;    // without a mask: point theta at the heavier end of the fish
+        int maxCandidates = 5;        // blobs scored per frame
+        // Speed (pixels per second) at which the distance part of the fish likelihood
+        // is 0.6; it is 0.14 at twice this speed. 200 mm/s at 1.7 pixels per mm is 330.
+        double speedScale = 400.0;
+        int maskAdaptFrames = 500;    // frames the mask and the running averages are averaged over
+        double maskUpdateLikelihood = 0.3; // likelihood a frame needs to update the mask
+        // The background follows the scene: what does not move fades into it within
+        // about this time (seconds); the fish itself is left out. 0: fixed background.
+        double bgFadeTime = 60.0;
+        // Waves move the image of the background by a few pixels, which changes it
+        // most where it has edges. The threshold is raised to this many times the
+        // gradient of the background (gray levels per pixel). 0: off.
+        double edgeThreshold = 0.0;
+        // Blobs closer than this many cells of the reduced image are taken as one
+        // candidate, so that a fish which falls apart into pieces stays one. 0: off.
+        int mergeCells = 1;
+        // Candidates larger than this (pixels) are never the fish (an arm, a lighting
+        // change); once the fish is known also those larger than maxAreaFactor times
+        // its area. 0: no limit.
+        double maxArea = 20000.0;
+        double maxAreaFactor = 0.0;
+        // Candidates are chosen near the last position of the fish, not by size
+        bool rankByDistance = false;
+        // Below this likelihood no candidate is taken as the fish: found is false
+        double minLikelihood = 0.0;
+        // Spread of the area and of the elongation of the fish, as a standard deviation
+        // of the logarithm: 0.35 is a factor of about 1.4
+        double shapeSigma = 0.35;
+        double areaSigma = 0.8;     // the same for the area alone
+        // Jitter of the position (pixels), not counted as distance moved by the fish
+        double positionNoise = 20.0;
+        // Likelihood a fish needs to be the place where the fish is looked for next
+        // (the distance it may have moved is counted from there). 0: every fish found.
+        double confirmLikelihood = 0.0;
+        // Smallest distance likelihood, however far the candidate is from the fish
+        double distanceFloor = 0.0;
+        // Not found for longer than this (seconds): the fish is lost. A lost fish is
+        // looked for anywhere, but taken only with at least acquireLikelihood. 0: off.
+        double lostAfter = 0.5;
+        double acquireLikelihood = 0.0;
+        // Path tracking: the fish is the end of the most likely path through the
+        // candidates of all frames so far, instead of the most likely candidate now.
+        // pathMissLikelihood: likelihood of a frame in which the fish is not visible;
+        // pathEnterLikelihood: of the fish appearing anywhere after it was not visible.
+        bool pathTracking = true;
+        double pathMissLikelihood = 0.001;
+        double pathEnterLikelihood = 0.001;
+        // Learn the mask from frames in which the fish is where it can be (near the last
+        // position) and is somewhat like the mask, instead of from frames with a high likelihood
+        bool learnFromContinuity = false;
+        // A pixel is foreground only if it is darker than the darkest or brighter than
+        // the brightest background pixel within this many pixels: waves which move the
+        // image of the background by up to this much are ignored. 0: off.
+        int shiftTolerance = 8;
+        // Besides the candidates near the last position, this many blobs anywhere which
+        // are most like the fish in size, to find it again when it was lost
+        int globalCandidates = 1;
+        // Gaps up to about twice this many pixels in the outline of a candidate are
+        // closed and its holes filled, so that it is measured as a solid shape. 0: off.
+        int fillHoles = 6;
+    };
+
+    struct FishEllipse
+    {
+        bool found = false;
+        double x = 0.0;     // centre, in pixels of the full image
+        double y = 0.0;
+        double a = 0.0;     // semi-major axis (2 standard deviations)
+        double b = 0.0;     // semi-minor axis
+        double theta = 0.0; // direction of the major axis (rad), towards the head if known
+        double area = 0.0;  // area in pixels of the full image
+        double likelihoodFish = 0.0; // contrast, area, elongation and distance moved
+        double likelihoodMask = 0.0; // similarity to the fish mask; 0 while there is no mask
+        double likelihood = 0.0;     // the product; likelihoodFish alone while there is no mask
+        int maskFrames = 0;          // frames the mask was built from so far
+        // the factors of likelihoodFish
+        double likelihoodContrast = 1.0;
+        double likelihoodArea = 1.0;
+        double likelihoodElongation = 1.0;
+        double likelihoodDistance = 1.0;
+    };
+
+    class FishTracker
+    {
+        public:
+
+            // size of the fish mask in cells
+            static const int MASK_WIDTH = 96;
+            static const int MASK_HEIGHT = 32;
+            // frames the mask needs before it is used to choose the fish
+            static const int MASK_BOOTSTRAP_FRAMES = 25;
+
+            FishTracker();
+
+            // Set the background image (8 bit, one channel) and the parameters. This
+            // prepares the images the frames are compared with and has to be called
+            // again when a parameter changes. The fish mask is kept. The image is copied.
+            void setBackground(const cv::Mat& bgImage, const FishTrackParams& params);
+            bool isReady() const;
+            cv::Size getImageSize() const;
+            const FishTrackParams& getParams() const;
+
+            // Find the fish in a frame of the size of the background image.
+            // timeStamp: time of the frame in seconds, for the speed of the fish.
+            FishEllipse track(const cv::Mat& frame, double timeStamp);
+
+            // Forget the fish: mask, running averages and last position (start of a capture)
+            void reset();
+
+            // Foreground mask of the last frame as it was searched: 255 for foreground,
+            // reduced by getMaskScale() relative to the full image
+            const cv::Mat& getMask() const;
+            int getMaskScale() const;
+
+            // Background image as it is now (see bgFadeTime), 8 bit
+            const cv::Mat& getBackground() const;
+
+            // Fish mask: MASK_HEIGHT x MASK_WIDTH, CV_32F, share of the frames in which
+            // the cell was fish, with the head to the right. Empty before the first fish.
+            const cv::Mat& getFishMask() const;
+            int getFishMaskFrames() const;
+
+            // true if FISH_ALG_OPENCL was asked for and no OpenCL device was usable, so
+            // that FISH_ALG_SUBSAMPLE was used instead
+            bool usedOpenCLFallback() const;
+
+            // The candidates of the last frame with their likelihoods, for tests
+            const std::vector<FishEllipse>& getLastCandidates() const { return lastCandidates_; }
+
+        private:
+
+            // A blob which may be the fish
+            struct Candidate
+            {
+                FishEllipse ellipse;   // theta is the axis only, between -pi/2 and pi/2
+                double skewness = 0.0; // along theta: positive if the blob thins out towards theta
+                cv::Mat blob;          // pixels of the blob, 255
+                double scale = 1.0;    // size of a blob pixel in pixels of the full image
+                double originX = 0.0;  // position of blob pixel (0,0) in the full image
+                double originY = 0.0;
+                double contrast = 1.0; // mean difference to the background relative to the threshold
+                double simKeep = 0.0;  // similarity to the fish mask with the head at theta
+                double simFlip = 0.0;  // and with the head at theta + pi
+                double likelihoodDistance = 1.0;
+                double likelihoodFish = 0.0;
+                double likelihoodMask = 0.0;
+                double likelihood = 0.0;
+            };
+
+            FishTrackParams params_;
+            bool ready_;
+            cv::Size imageSize_;
+
+            // A pixel is foreground if it is below lower or above upper. The fish
+            // versus background mode, the threshold and the ROI are all folded into
+            // these two images, so a frame takes one comparison per pixel and mode.
+            cv::Mat bgFull_, thresholdFull_;
+            cv::Mat edgeFull_;    // edgeThreshold times the gradient of the background, 8 bit
+            cv::Mat bg16_;        // background times 256, to follow the scene in small steps
+            cv::Mat roiOutside_;  // 255 outside of the ROI; empty without a ROI
+            cv::Mat roiOutsideSmall_;
+            int bandRows_;        // the background is updated one band of rows per frame
+            int nextBand_;
+            std::vector<double> bandTime_; // time of the last update of each band
+            cv::Mat lowerFull_, upperFull_;
+            cv::Mat lowerSmall_, upperSmall_;
+            cv::UMat lowerGpu_, upperGpu_;
+
+            cv::Mat mask_;
+            cv::Mat smallFrame_;
+            int maskScale_;
+            bool openCLFallback_;
+            std::vector<FishEllipse> lastCandidates_;
+
+            // what is known about the fish
+            cv::Mat fishMask_;      // see getFishMask
+            int fishMaskFrames_;
+            double maskCellSize_;   // size of a mask cell in pixels of the full image
+            double meanLogArea_;
+            double meanLogElongation_;
+            bool havePrev_;
+            double prevX_, prevY_, prevTheta_, prevTime_, prevA_;
+            // path tracking, see updatePaths
+            struct PathState { double x = 0.0, y = 0.0, cost = 0.0; };
+            std::vector<PathState> pathStates_;
+            bool pathInit_;
+            double pathMissCost_, pathTime_;
+            int updatePaths(const std::vector<Candidate>& candidates, double timeStamp);
+            bool haveFound_;      // the fish was found since the start
+            double lastFoundTime_;
+            bool lost_;           // not found for longer than lostAfter (this frame)
+            bool haveAnchor_;     // place and time from which the fish has not moved a body length
+            double anchorX_, anchorY_, anchorTime_;
+
+            void compareSmall(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,
+                    int step, cv::Mat& mask) const;
+            bool compareOpenCL(const cv::Mat& frame, cv::Mat& mask);
+            bool fitBlob(const cv::Mat& labels, const cv::Rect& box, int label, int area,
+                    double scale, cv::Point offset, Candidate& candidate) const;
+            void findCandidates(const cv::Mat& frame, const cv::Mat& mask, double scale, cv::Point offset,
+                    double minAreaMask, bool refine, double timeStamp, std::vector<Candidate>& candidates) const;
+            double maxCandidateArea() const;
+            void sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const;
+            double maskSimilarity(const cv::Mat& aligned) const;
+            void scoreCandidate(Candidate& candidate, double timeStamp) const;
+            bool touchesWall(const Candidate& candidate) const;
+            void rebuildBounds(int row0, int row1);
+            void updateBackground(const cv::Mat& frame, double timeStamp, const Candidate* fish);
+    };
+
+    // Per pixel median of images of the same size (8 bit, one channel)
+    cv::Mat medianOfImages(const std::vector<cv::Mat>& images);
+}
+
+#endif
