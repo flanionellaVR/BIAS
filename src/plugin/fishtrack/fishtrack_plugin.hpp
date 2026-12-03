@@ -81,6 +81,7 @@ namespace bias
             virtual QString getLogFileFullPath(bool includeAutoNaming);
             virtual QRect getCameraCropRequest();
             virtual void setCameraCrop(QRect crop);
+            virtual void setCameraImageArea(QRect area, QSize sensorSize);
             virtual void showStillImage(const cv::Mat& image);
 
             RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
@@ -110,6 +111,12 @@ namespace bias
             // Part of the background image the camera sends during this capture; empty:
             // all of it. The tracker then works on that part, results are moved back.
             cv::Rect cameraCrop_;
+            // Where the image the camera delivers (without the crop) is on its sensor, and
+            // the sensor size. A background image of the whole sensor is used at that place.
+            cv::Rect cameraImageArea_;
+            cv::Size sensorSize_;
+            cv::Point cameraImageOrigin() const;
+            cv::Rect wholeCameraImage() const;
             cv::Point currentImageOffset_; // where currentImage_ is in the whole camera image
             bool showingStill_ = false;    // currentImage_ is a still image, not a tracked frame
             cv::Rect cropRectFor(const FishTrackConfig& config) const;

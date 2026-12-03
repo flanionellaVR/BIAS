@@ -272,8 +272,8 @@ namespace bias
         }
         // the camera sends the whole image again
         acquireLock();
-        if (!cameraCrop_.empty()) {
-            cameraCrop_ = cv::Rect();
+        if (cameraCrop_ != wholeCameraImage()) {
+            cameraCrop_ = wholeCameraImage();
             setTrackerBackground();
         }
         releaseLock();
@@ -309,19 +309,65 @@ namespace bias
         return rect & cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
     }
 
+    // Where the camera image starts in the background image: at its place on the
+    // sensor if the background shows the whole sensor and the camera only part of it
+    cv::Point FishTrackPlugin::cameraImageOrigin() const
+    {
+        if (!bgImage_.empty() && !cameraImageArea_.empty() && bgImage_.size() == sensorSize_
+                && cameraImageArea_.size() != sensorSize_) {
+            return cameraImageArea_.tl();
+        }
+        return cv::Point(0, 0);
+    }
+
+    // The part of the background the uncropped camera image shows; empty: all of it
+    cv::Rect FishTrackPlugin::wholeCameraImage() const
+    {
+        cv::Point origin = cameraImageOrigin();
+        if (origin == cv::Point(0, 0)) {
+            return cv::Rect();
+        }
+        return cv::Rect(origin, cameraImageArea_.size()) & cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+    }
+
+    void FishTrackPlugin::setCameraImageArea(QRect area, QSize sensorSize)
+    {
+        acquireLock();
+        cameraImageArea_ = cv::Rect(area.x(), area.y(), area.width(), area.height());
+        sensorSize_ = cv::Size(sensorSize.width(), sensorSize.height());
+        cv::Point origin = cameraImageOrigin();
+        releaseLock();
+        if (origin != cv::Point(0, 0)) {
+            printf("FishTrack: the background image shows the whole sensor, the camera image starts at (%d, %d) in it\n",
+                    origin.x, origin.y);
+            fflush(stdout);
+        }
+    }
+
+    // In pixels of the camera image as it is now
     QRect FishTrackPlugin::getCameraCropRequest()
     {
         acquireLock();
         cv::Rect rect = cropRectFor(config_);
+        cv::Point origin = cameraImageOrigin();
         releaseLock();
-        return QRect(rect.x, rect.y, rect.width, rect.height);
+        if (rect.empty()) {
+            return QRect();
+        }
+        return QRect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
     }
 
     // Called by the camera window before reset() at the start of a capture
     void FishTrackPlugin::setCameraCrop(QRect crop)
     {
         acquireLock();
-        cameraCrop_ = cv::Rect(crop.x(), crop.y(), crop.width(), crop.height());
+        cv::Point origin = cameraImageOrigin();
+        if (crop.isEmpty()) {
+            cameraCrop_ = wholeCameraImage();
+        }
+        else {
+            cameraCrop_ = cv::Rect(crop.x() + origin.x, crop.y() + origin.y, crop.width(), crop.height());
+        }
         if (!bgImage_.empty()) {
             cameraCrop_ &= cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
         }
@@ -344,7 +390,7 @@ namespace bias
         else gray = image;
         acquireLock();
         currentImage_ = gray;
-        currentImageOffset_ = cv::Point(0, 0);
+        currentImageOffset_ = cameraImageOrigin();
         showingStill_ = true;
         haveFrame_ = true;
         frameCount_ = frameCount_ + 1; // a new image for the preview

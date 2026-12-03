@@ -730,6 +730,21 @@ namespace bias
     {
         pluginCropActive_ = false;
         pluginCropFrameRateChanged_ = false;
+        if (cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                Format7Settings now = cameraPtr_ -> getFormat7Settings();
+                Format7Info nowInfo = cameraPtr_ -> getFormat7Info(now.mode);
+                pluginPtr -> setCameraImageArea(QRect(now.offsetX, now.offsetY, now.width, now.height),
+                        QSize(nowInfo.maxWidth, nowInfo.maxHeight));
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not read the camera image area for the plugin: %s\n", runtimeError.what());
+            }
+            cameraPtr_ -> releaseLock();
+        }
         QRect request = pluginPtr -> getCameraCropRequest();
         QRect crop;
         if (!request.isEmpty() && cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))

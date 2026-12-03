@@ -183,6 +183,10 @@ namespace bias
     {
     }
 
+    void BiasPlugin::setCameraImageArea(QRect area, QSize sensorSize)
+    {
+    }
+
     void BiasPlugin::showStillImage(const cv::Mat& image)
     {
     }

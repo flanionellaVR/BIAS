@@ -62,6 +62,10 @@ namespace bias
             // camera to it (rounded to what the camera allows) before the capture
             // starts. Empty: the whole image.
             virtual QRect getCameraCropRequest();
+            // Where the image the camera delivers now lies on its sensor, and the size of
+            // the sensor; set before getCameraCropRequest(). A plugin whose reference
+            // image was taken of the whole sensor finds the camera image in it from this.
+            virtual void setCameraImageArea(QRect area, QSize sensorSize);
             // The crop in effect for this capture, in the same coordinates, set before
             // reset(). Empty: frames are the whole image.
             virtual void setCameraCrop(QRect crop);
