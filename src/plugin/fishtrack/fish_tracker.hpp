@@ -138,8 +138,9 @@ namespace bias
         // While there is no fish mask yet (the first MASK_BOOTSTRAP_FRAMES frames the
         // fish is learned from), only a blob this large (pixels; 0: no limit) and at
         // least this elongated (length over width) can be the fish. Otherwise a wave
-        // or a glint can be learned as the fish, and it is then never let go.
-        double bootstrapMinArea = 3000.0;
+        // or a glint can be learned as the fish, and it is then never let go. 100 lets
+        // a larva (about 700 pixels at 4504 x 4504) be learned as well as a fish.
+        double bootstrapMinArea = 100.0;
         double bootstrapMaxArea = 15000.0;
         double bootstrapMinElongation = 2.0;
         // If over about this many seconds the fish found mostly did not have the size
@@ -152,6 +153,18 @@ namespace bias
         // and its place is not learned again until the background has faded there
         // (twice bgFadeTime). 0: never.
         double mustMoveWithin = 5.0;
+        // Larvae: the front (eyes, swim bladder) is dark and keeps its shape, the tail
+        // is nearly transparent and beats. With weightByContrast the centre and the
+        // axis of a candidate are taken with each pixel weighted by its difference to
+        // the background, so that the tail hardly moves them, and the head is the end
+        // towards which the dark mass lies (instead of the shape, headFromShape).
+        // a, b and the area stay those of all the pixels of the candidate.
+        bool weightByContrast = true;
+        // The fish mask is compared cell by cell, a cell weighted by how stable it
+        // has been: one which was nearly always or nearly never fish counts fully,
+        // one which was fish half of the time (the beating tail) counts this much.
+        // 1: all cells count the same.
+        double unstableCellWeight = 0.25;
     };
 
     struct FishEllipse
@@ -230,6 +243,14 @@ namespace bias
             {
                 FishEllipse ellipse;   // theta is the axis only, between -pi/2 and pi/2
                 double skewness = 0.0; // along theta: positive if the blob thins out towards theta
+                // along theta, in semi-axes: where the contrast-weighted centre lies from
+                // the centre of all pixels (weightByContrast); positive towards theta
+                double darkShift = 0.0;
+                bool haveDarkShift = false;
+                // the eyes: a pair of dark spots across the axis (weightByContrast);
+                // their midpoint along theta from the centre, in semi-axes
+                bool haveEyes = false;
+                double eyesAlong = 0.0;
                 cv::Mat blob;          // pixels of the blob, 255
                 double scale = 1.0;    // size of a blob pixel in pixels of the full image
                 double originX = 0.0;  // position of blob pixel (0,0) in the full image
@@ -307,6 +328,8 @@ namespace bias
             void compareSmall(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,
                     int step, cv::Mat& mask) const;
             bool compareOpenCL(const cv::Mat& frame, cv::Mat& mask);
+            void weightFitByContrast(const cv::Mat& diff, Candidate& candidate) const;
+            void findEyes(const cv::Mat& weight, Candidate& candidate) const;
             bool fitBlob(const cv::Mat& labels, const cv::Rect& box, int label, int area,
                     double scale, cv::Point offset, Candidate& candidate) const;
             void findCandidates(const cv::Mat& frame, const cv::Mat& mask, double scale, cv::Point offset,

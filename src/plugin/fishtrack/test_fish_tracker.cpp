@@ -393,6 +393,39 @@ int main(int argc, char** argv)
         if (!ok) failures++;
     }
 
+    // A larva: two dark eyes side by side at the front, a dark body behind them and a
+    // faint tail. It drifts slowly sideways, so its motion does not tell the head:
+    // the eyes do, in every frame.
+    {
+        FishTrackParams params;
+        params.minArea = 60;
+        params.downsampleFactor = 4;
+        params.mergeCells = 6;
+        const double bgValue = cv::mean(bg(cv::Rect(cvRound(cx) - 150, cvRound(cy) - 350, 400, 300)))[0];
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        const double fps = 75.8;
+        int nWrong = 0, nFound = 0;
+        for (int f = 0; f < 150; f++) {
+            cv::Mat frame = bg.clone();
+            double theta = 0.4 + 2.0 * PI * f / 150.0; // turns once
+            cv::Point2d axis(std::cos(theta), std::sin(theta)), across(-axis.y, axis.x);
+            cv::Point2d centre(cx + 0.3 * f, cy - 200.0);
+            auto at = [&](double along, double side) { cv::Point2d p = centre + along * axis + side * across; return cv::Point(cvRound(p.x), cvRound(p.y)); };
+            cv::line(frame, at(-15, 0), at(-75, 0), cv::Scalar(std::max(0.0, bgValue - 25.0)), 6); // faint tail
+            cv::ellipse(frame, at(0, 0), cv::Size(16, 6), theta * 180.0 / PI, 0, 360, cv::Scalar(std::max(0.0, bgValue - 80.0)), -1); // body
+            cv::circle(frame, at(28, 7), 5, cv::Scalar(0), -1); // eyes
+            cv::circle(frame, at(28, -7), 5, cv::Scalar(0), -1);
+            FishEllipse ell = tracker.track(frame, f / fps);
+            if (!ell.found) continue;
+            nFound++;
+            if (angleDiff(ell.theta, theta) > PI / 2.0) nWrong++;
+        }
+        bool ok = nFound >= 145 && nWrong == 0;
+        printf("larva turning in place, head from the eyes: %s (found %d of 150, head wrong in %d)\n", ok ? "ok" : "FAILED", nFound, nWrong);
+        if (!ok) failures++;
+    }
+
     // A fish in a dark part of the tank differs from the background by a few gray
     // levels only, and may be darker or brighter than it
     {

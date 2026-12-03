@@ -156,6 +156,8 @@ namespace bias
             QSpinBox *maskAdaptFramesSpinBox_;
             QDoubleSpinBox *maskUpdateLikelihoodSpinBox_;
             QSpinBox *minAreaSpinBox_;
+            QSpinBox *mergeCellsSpinBox_;
+            QSpinBox *bootstrapMinAreaSpinBox_;
             QSpinBox *maxAreaSpinBox_;
             QSpinBox *shiftToleranceSpinBox_;
             QCheckBox *pathTrackingCheckBox_;

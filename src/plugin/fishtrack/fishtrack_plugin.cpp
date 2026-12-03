@@ -959,6 +959,13 @@ namespace bias
         minAreaSpinBox_ = new QSpinBox(this);
         minAreaSpinBox_->setRange(1, 100000000);
         minAreaSpinBox_->setToolTip("Smallest area of the fish, in pixels of the full image");
+        mergeCellsSpinBox_ = new QSpinBox(this);
+        mergeCellsSpinBox_->setRange(0, 50);
+        mergeCellsSpinBox_->setToolTip("Pieces of the foreground this many cells (of the downsample factor) apart are one candidate: a larva falls apart into eyes, body and tail. 0: none");
+        bootstrapMinAreaSpinBox_ = new QSpinBox(this);
+        bootstrapMinAreaSpinBox_->setRange(0, 100000000);
+        bootstrapMinAreaSpinBox_->setSingleStep(100);
+        bootstrapMinAreaSpinBox_->setToolTip("While the fish is learned, only a candidate of at least this area (pixels) is taken as the fish");
         maxAreaSpinBox_ = new QSpinBox(this);
         maxAreaSpinBox_->setRange(0, 100000000);
         maxAreaSpinBox_->setSingleStep(1000);
@@ -1045,6 +1052,8 @@ namespace bias
         formLayout->addRow("Threshold (gray levels, at least)", thresholdSpinBox_);
         formLayout->addRow("Minimum area (pixels)", minAreaSpinBox_);
         formLayout->addRow("Maximum area (pixels)", maxAreaSpinBox_);
+        formLayout->addRow("Smallest fish to learn (pixels)", bootstrapMinAreaSpinBox_);
+        formLayout->addRow("Merge pieces within (cells)", mergeCellsSpinBox_);
         formLayout->addRow("Wave tolerance (pixels)", shiftToleranceSpinBox_);
         QHBoxLayout *roiTypeLayout = new QHBoxLayout();
         roiTypeLayout->addWidget(roiTypeComboBox_, 1);
@@ -1133,6 +1142,8 @@ namespace bias
         maskAdaptFramesSpinBox_->setValue(config.track.maskAdaptFrames);
         maskUpdateLikelihoodSpinBox_->setValue(config.track.maskUpdateLikelihood);
         minAreaSpinBox_->setValue(config.track.minArea);
+        mergeCellsSpinBox_->setValue(config.track.mergeCells);
+        bootstrapMinAreaSpinBox_->setValue((int)config.track.bootstrapMinArea);
         maxAreaSpinBox_->setValue((int)config.track.maxArea);
         shiftToleranceSpinBox_->setValue(config.track.shiftTolerance);
         pathTrackingCheckBox_->setChecked(config.track.pathTracking);
@@ -1432,6 +1443,8 @@ namespace bias
         config.track.maskAdaptFrames = maskAdaptFramesSpinBox_->value();
         config.track.maskUpdateLikelihood = maskUpdateLikelihoodSpinBox_->value();
         config.track.minArea = minAreaSpinBox_->value();
+        config.track.mergeCells = mergeCellsSpinBox_->value();
+        config.track.bootstrapMinArea = bootstrapMinAreaSpinBox_->value();
         config.track.maxArea = maxAreaSpinBox_->value();
         config.track.shiftTolerance = shiftToleranceSpinBox_->value();
         config.track.pathTracking = pathTrackingCheckBox_->isChecked();
@@ -1469,6 +1482,8 @@ namespace bias
         maskAdaptFramesSpinBox_->setEnabled(trackMode);
         maskUpdateLikelihoodSpinBox_->setEnabled(trackMode);
         minAreaSpinBox_->setEnabled(trackMode);
+        mergeCellsSpinBox_->setEnabled(trackMode);
+        bootstrapMinAreaSpinBox_->setEnabled(trackMode);
         maxAreaSpinBox_->setEnabled(trackMode);
         shiftToleranceSpinBox_->setEnabled(trackMode);
         pathTrackingCheckBox_->setEnabled(trackMode);

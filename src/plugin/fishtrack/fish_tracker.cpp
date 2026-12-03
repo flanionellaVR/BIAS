@@ -34,7 +34,27 @@ namespace bias
     static const double MIN_SPEED_FOR_HEAD = 0.25;
     static const double HEAD_WEIGHT_MOTION = 0.5;
     static const double HEAD_WEIGHT_SHAPE = 0.3;
+    // weightByContrast: the head is the end the dark mass lies towards, if it lies
+    // this many semi-axes off the centre of all pixels
+    static const double HEAD_WEIGHT_DARK = 0.3;
+    static const double MIN_DARK_SHIFT_FOR_HEAD = 0.03;
+    // Eyes (weightByContrast): spots of at least this share of the largest difference
+    // to the background, at least EYE_MIN_AREA pixels, the larger at most this many
+    // times the smaller, between these many semi-axes apart, their connecting line at
+    // most this share along the axis, and their midpoint this many semi-axes off the
+    // centre. Found eyes decide the head with this weight.
+    static const double EYE_DARKNESS = 0.6;
+    static const double EYE_MIN_AREA = 4.0;
+    static const double EYE_MAX_AREA_RATIO = 3.0;
+    static const double EYE_MIN_SPACING = 0.1;
+    static const double EYE_MAX_SPACING = 0.8;
+    static const double EYE_MAX_ALONG = 0.5;
+    static const double EYE_MIN_ALONG_OFFSET = 0.2;
+    static const double HEAD_WEIGHT_EYES = 1.0;
     static const double MIN_HEAD_VOTE = 0.02;
+    // the direction of the frame before counts too, if it is this recent (s)
+    static const double HEAD_WEIGHT_CONTINUITY = 0.3;
+    static const double MAX_GAP_FOR_HEAD_CONTINUITY = 0.1;
 
     static const char* ALGORITHM_NAMES[N_FISH_TRACK_ALGORITHMS] = { "subsample", "resize_area", "full_res", "opencl" };
     static const char* MODE_NAMES[N_FISH_VS_BG_MODES] = { "fish_darker_than_bg", "fish_brighter_than_bg", "fish_any_difference_bg" };
@@ -564,6 +584,93 @@ namespace bias
         return true;
     }
 
+    // Centre and axis of a candidate (full resolution) with each pixel weighted by
+    // its difference to the background (diff, the size of the blob image): the dark
+    // front of a larva counts, its transparent tail hardly. Keeps a, b and the area.
+    void FishTracker::weightFitByContrast(const cv::Mat& diff, Candidate& candidate) const
+    {
+        cv::Mat weight;
+        diff.convertTo(weight, CV_32F);
+        weight.setTo(0.0f, candidate.blob == 0);
+        cv::Moments m = cv::moments(weight, false);
+        if (m.m00 <= 0.0) {
+            return;
+        }
+        FishEllipse& ell = candidate.ellipse;
+        double wx = candidate.originX + m.m10 / m.m00;
+        double wy = candidate.originY + m.m01 / m.m00;
+        double mu20 = m.mu20 / m.m00;
+        double mu02 = m.mu02 / m.m00;
+        double mu11 = m.mu11 / m.m00;
+        double theta = 0.5 * std::atan2(2.0 * mu11, mu20 - mu02);
+        double common = std::sqrt((mu20 - mu02) * (mu20 - mu02) + 4.0 * mu11 * mu11);
+        double lambda1 = (mu20 + mu02 + common) / 2.0;
+        double lambda2 = std::max(0.0, (mu20 + mu02 - common) / 2.0);
+        if (lambda1 <= 1.5 * lambda2) {
+            return; // the weighted pixels are round: the axis of all pixels is better
+        }
+        // where the dark mass lies along the axis, from the centre of all pixels
+        candidate.darkShift = ((wx - ell.x) * std::cos(theta) + (wy - ell.y) * std::sin(theta)) / std::max(1.0, ell.a);
+        candidate.haveDarkShift = true;
+        ell.x = wx;
+        ell.y = wy;
+        ell.theta = theta;
+        findEyes(weight, candidate);
+    }
+
+    // The eyes of a larva: the two darkest spots of the candidate, of about the same
+    // size, side by side across its axis and close together. Their side of the centre
+    // is the head. (How they lie to each other also tells how the head turns; not used.)
+    void FishTracker::findEyes(const cv::Mat& weight, Candidate& candidate) const
+    {
+        candidate.haveEyes = false;
+        double maxWeight = 0.0;
+        cv::minMaxLoc(weight, nullptr, &maxWeight);
+        if (maxWeight <= 0.0) {
+            return;
+        }
+        cv::Mat dark = weight >= EYE_DARKNESS * maxWeight;
+        cv::Mat labels, stats, centroids;
+        int n = cv::connectedComponentsWithStats(dark, labels, stats, centroids, 8, CV_32S);
+        if (n < 3 || n > 40) {
+            return;
+        }
+        // darkness of each spot
+        std::vector<double> sum(n, 0.0);
+        for (int y = 0; y < labels.rows; y++) {
+            const int* l = labels.ptr<int>(y);
+            const float* w = weight.ptr<float>(y);
+            for (int x = 0; x < labels.cols; x++) {
+                if (l[x] > 0) sum[l[x]] += w[x];
+            }
+        }
+        const FishEllipse& ell = candidate.ellipse;
+        const double c = std::cos(ell.theta);
+        const double s = std::sin(ell.theta);
+        double bestScore = 0.0;
+        for (int i = 1; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                double ai = stats.at<int>(i, cv::CC_STAT_AREA);
+                double aj = stats.at<int>(j, cv::CC_STAT_AREA);
+                if (std::min(ai, aj) < EYE_MIN_AREA || std::max(ai, aj) > EYE_MAX_AREA_RATIO * std::min(ai, aj)) continue;
+                double dx = centroids.at<double>(j, 0) - centroids.at<double>(i, 0);
+                double dy = centroids.at<double>(j, 1) - centroids.at<double>(i, 1);
+                double dist = std::hypot(dx, dy);
+                if (dist < EYE_MIN_SPACING * ell.a || dist > EYE_MAX_SPACING * ell.a) continue;
+                // across the axis
+                if (std::abs(dx * c + dy * s) > EYE_MAX_ALONG * dist) continue;
+                double score = sum[i] + sum[j];
+                if (score > bestScore) {
+                    bestScore = score;
+                    double mx = candidate.originX + 0.5 * (centroids.at<double>(i, 0) + centroids.at<double>(j, 0));
+                    double my = candidate.originY + 0.5 * (centroids.at<double>(i, 1) + centroids.at<double>(j, 1));
+                    candidate.eyesAlong = ((mx - ell.x) * c + (my - ell.y) * s) / std::max(1.0, ell.a);
+                    candidate.haveEyes = std::abs(candidate.eyesAlong) > EYE_MIN_ALONG_OFFSET;
+                }
+            }
+        }
+    }
+
     // The largest blobs of the foreground mask, largest first. With refine each is
     // fitted again at full resolution in a box around it.
     // Largest area a candidate may have, in pixels of the full image; 0: no limit
@@ -724,6 +831,9 @@ namespace bias
                 double meanDiff = cv::mean(diff, candidate.blob)[0];
                 double meanThreshold = cv::mean(thresholdFull_(region), candidate.blob)[0];
                 candidate.contrast = meanThreshold > 0.0 ? meanDiff / meanThreshold : 1.0;
+                if (params_.weightByContrast) {
+                    weightFitByContrast(diff, candidate);
+                }
             }
             candidates.push_back(candidate);
         }
@@ -754,18 +864,21 @@ namespace bias
     }
 
     // Overlap of the pixels of a candidate with the fish mask, between 0 and 1: the
-    // sum of the smaller of the two values of each cell over the sum of the larger
+    // sum of the smaller of the two values of each cell over the sum of the larger,
+    // each cell weighted by how stable it is (unstableCellWeight)
     double FishTracker::maskSimilarity(const cv::Mat& aligned) const
     {
         double sumMin = 0.0;
         double sumMax = 0.0;
+        const double unstable = std::min(1.0, std::max(0.0, params_.unstableCellWeight));
         for (int v = 0; v < MASK_HEIGHT; v++) {
             const uchar* row = aligned.ptr<uchar>(v);
             const float* maskRow = fishMask_.ptr<float>(v);
             for (int u = 0; u < MASK_WIDTH; u++) {
                 float value = row[u] ? 1.0f : 0.0f;
-                sumMin += std::min(value, maskRow[u]);
-                sumMax += std::max(value, maskRow[u]);
+                double w = unstable + (1.0 - unstable) * std::abs(2.0 * maskRow[u] - 1.0);
+                sumMin += w * std::min(value, maskRow[u]);
+                sumMax += w * std::max(value, maskRow[u]);
             }
         }
         return sumMax > 0.0 ? sumMin / sumMax : 0.0;
@@ -1031,7 +1144,14 @@ namespace bias
         if (useMask) {
             vote += fish.simKeep - fish.simFlip;
         }
-        else if (params_.headFromShape && std::abs(fish.skewness) > MIN_SKEWNESS_FOR_HEAD) {
+        if (fish.haveEyes) {
+            vote += fish.eyesAlong > 0.0 ? HEAD_WEIGHT_EYES : -HEAD_WEIGHT_EYES;
+        }
+        else if (fish.haveDarkShift && std::abs(fish.darkShift) > MIN_DARK_SHIFT_FOR_HEAD) {
+            // the eyes and the swim bladder are at the front, the tail is transparent
+            vote += fish.darkShift > 0.0 ? HEAD_WEIGHT_DARK : -HEAD_WEIGHT_DARK;
+        }
+        else if (!useMask && params_.headFromShape && std::abs(fish.skewness) > MIN_SKEWNESS_FOR_HEAD) {
             // seen from above a fish is heavy at the head and thins out to the tail
             vote += fish.skewness > 0.0 ? -HEAD_WEIGHT_SHAPE : HEAD_WEIGHT_SHAPE;
         }
@@ -1042,6 +1162,10 @@ namespace bias
             if (speed > MIN_SPEED_FOR_HEAD * params_.speedScale) {
                 vote += HEAD_WEIGHT_MOTION * std::cos(result.theta - std::atan2(dy, dx));
             }
+        }
+        if (havePrev_ && timeStamp > prevTime_ && timeStamp - prevTime_ < MAX_GAP_FOR_HEAD_CONTINUITY) {
+            // a fish does not turn around between two frames
+            vote += HEAD_WEIGHT_CONTINUITY * std::cos(result.theta - prevTheta_);
         }
         bool flip = vote < 0.0;
         if (std::abs(vote) < MIN_HEAD_VOTE && havePrev_) {
