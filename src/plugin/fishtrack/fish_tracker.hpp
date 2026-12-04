@@ -221,8 +221,14 @@ namespace bias
     struct FishEllipse
     {
         bool found = false;
-        double x = 0.0;     // centre, in pixels of the full image
+        // The tracked fish (track()): the midpoint between its eyes, in pixels of the full
+        // image; where the eyes are not seen, the place where they are within the fish
+        // (as learned while they were seen). A candidate: the centre of the ellipse.
+        double x = 0.0;
         double y = 0.0;
+        double centerX = 0.0; // centre of the ellipse
+        double centerY = 0.0;
+        bool eyesSeen = false; // x, y is where the eyes were seen in this frame
         double a = 0.0;     // semi-major axis (2 standard deviations)
         double b = 0.0;     // semi-minor axis
         double theta = 0.0; // direction of the major axis (rad), towards the head if known
@@ -243,7 +249,7 @@ namespace bias
         public:
 
             // size of the fish mask in cells
-            static const int MASK_WIDTH = 96;
+            static const int MASK_WIDTH = 120;  // 5 semi-axes (96 cells were 4)
             static const int MASK_HEIGHT = 32;
             // frames the mask needs before it is used to choose the fish
             static const int MASK_BOOTSTRAP_FRAMES = 25;
@@ -309,7 +315,8 @@ namespace bias
                 bool haveEyes = false;
                 bool moving = false; // seen to move (followCandidates)
                 double eyesAlong = 0.0;
-                cv::Mat blob;          // pixels of the blob, 255
+                double eyeX = 0.0, eyeY = 0.0; // the midpoint of the eyes, in the full image
+                cv::Mat blob;         // pixels of the blob, 255
                 double scale = 1.0;    // size of a blob pixel in pixels of the full image
                 double originX = 0.0;  // position of blob pixel (0,0) in the full image
                 double originY = 0.0;
@@ -377,7 +384,12 @@ namespace bias
             double pickedUpTime_ = 0.0;     // ... then, at
             double pickedUpX_ = 0.0, pickedUpY_ = 0.0;
             std::deque<cv::Point3d> pickedUpPath_;  // x, y, time since the pick-up
-            double fishLikelihoodMean_ = 1.0;       // of what is followed, over fishLikelihoodWindow
+            // where the eyes are within the fish: from the centre of the ellipse, along and
+            // across theta, in semi-axes; learned while they are seen
+            double eyesAlongMean_ = 0.8;
+            double eyesAcrossMean_ = 0.0;
+            int eyesSeenFrames_ = 0;
+            double fishLikelihoodMean_ = 1.0;      // of what is followed, over fishLikelihoodWindow
             double fishLikelihoodTime_ = -1.0;      // when it was last updated (< 0: not yet)
             void applyContinuity(std::vector<Candidate>& candidates, double timeStamp);
             bool lost_;           // not found for longer than lostAfter (this frame)

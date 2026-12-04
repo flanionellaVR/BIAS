@@ -477,12 +477,14 @@ namespace bias
             FishEllipse ell = result_.ellipse;
             ell.x -= currentImageOffset_.x;
             ell.y -= currentImageOffset_.y;
+            ell.centerX -= currentImageOffset_.x;
+            ell.centerY -= currentImageOffset_.y;
             if (ell.found) {
-                cv::Point centre(cvRound(ell.x * scale), cvRound(ell.y * scale));
+                cv::Point centre(cvRound(ell.centerX * scale), cvRound(ell.centerY * scale));
                 cv::Size axes(std::max(1, cvRound(ell.a * scale)), std::max(1, cvRound(ell.b * scale)));
                 cv::ellipse(preview, centre, axes, ell.theta * 180.0 / CV_PI, 0, 360, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
-                cv::Point head(cvRound((ell.x + ell.a * std::cos(ell.theta)) * scale),
-                        cvRound((ell.y + ell.a * std::sin(ell.theta)) * scale));
+                // the tracked position: between the eyes
+                cv::Point head(cvRound(ell.x * scale), cvRound(ell.y * scale));
                 cv::drawMarker(preview, head, cv::Scalar(0, 255, 0), cv::MARKER_CROSS, 12, 2);
             }
             // the inside of the tank (tankLeft ...): beyond it a fish may be a reflection
@@ -601,8 +603,8 @@ namespace bias
                 // (the head) is in the video
                 cv::Mat toCrop;
                 cv::invertAffineTransform(cv::Mat(tracker_.cropLikeFishMaskTransform(fish, insetSize)), toCrop);
-                double hx = fish.x + fish.a * std::cos(fish.theta);
-                double hy = fish.y + fish.a * std::sin(fish.theta);
+                double hx = fish.x; // between the eyes
+                double hy = fish.y;
                 int px = cvRound(toCrop.at<double>(0, 0) * hx + toCrop.at<double>(0, 1) * hy + toCrop.at<double>(0, 2));
                 int py = cvRound(toCrop.at<double>(1, 0) * hx + toCrop.at<double>(1, 1) * hy + toCrop.at<double>(1, 2));
                 const int tick = std::max(4, insetSize.height / 8);
@@ -843,6 +845,8 @@ namespace bias
             // positions in pixels of the whole camera image, cropped or not
             result.ellipse.x += cameraCrop_.x;
             result.ellipse.y += cameraCrop_.y;
+            result.ellipse.centerX += cameraCrop_.x;
+            result.ellipse.centerY += cameraCrop_.y;
             result.procMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
         if (canTrack && bgVideoWriter_ && frame.timeStamp >= nextBgVideoTime_) {

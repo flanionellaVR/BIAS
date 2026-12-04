@@ -15,6 +15,7 @@ namespace bias
     // semi-major axes (a tenth of its length). A resting fish drifts and turns by more
     // (54 px in 5 s in the test recording); a ghost stays within the fitting noise (5 px).
     static const double MOVED_SEMI_AXES = 0.2;
+    static const int EYES_POSITION_FRAMES = 200; // where the eyes are within the fish: mean over about this many frames
     // below this share of fish-like frames the fish is learned again (relearnAfter)
     static const double RELEARN_FISH_LIKE_SHARE = 0.25;
 
@@ -23,7 +24,7 @@ namespace bias
     static const int MIN_BLOCK_FOREGROUND = 64;
 
     // The mask covers this many semi-major axes of the first fish along the fish
-    static const double MASK_LENGTH_IN_SEMI_AXES = 4.0; // 3.0 cut off the end of the transparent tail
+    static const double MASK_LENGTH_IN_SEMI_AXES = 5.0; // 3.0 cut off the end of the transparent tail; 4.0 still some
 
     // Spread of the area and of the elongation of the fish, as a standard deviation
     // of the logarithm: 0.35 is a factor of about 1.4
@@ -383,6 +384,9 @@ namespace bias
         fishMask_ = cv::Mat();
         fishMaskFrames_ = 0;
         maskCellSize_ = 1.0;
+        eyesAlongMean_ = 0.8;
+        eyesAcrossMean_ = 0.0;
+        eyesSeenFrames_ = 0;
         meanLogArea_ = 0.0;
         meanLogElongation_ = 0.0;
         havePrev_ = false;
@@ -470,8 +474,11 @@ namespace bias
         double au = cell / zx, av = cell / zy;
         double along0 = (0.5 / zx - MASK_WIDTH / 2.0) * cell;
         double across0 = (0.5 / zy - MASK_HEIGHT / 2.0) * cell;
-        return cv::Matx23d(au * c, -av * s, fish.x + along0 * c - across0 * s,
-                           au * s,  av * c, fish.y + along0 * s + across0 * c);
+        // around the centre of the ellipse (x, y of a tracked fish is between its eyes)
+        const double cx = (fish.centerX != 0.0 || fish.centerY != 0.0) ? fish.centerX : fish.x;
+        const double cy = (fish.centerX != 0.0 || fish.centerY != 0.0) ? fish.centerY : fish.y;
+        return cv::Matx23d(au * c, -av * s, cx + along0 * c - across0 * s,
+                           au * s,  av * c, cy + along0 * s + across0 * c);
     }
 
     bool FishTracker::usedOpenCLFallback() const
@@ -698,6 +705,8 @@ namespace bias
                     double mx = candidate.originX + 0.5 * (centroids.at<double>(i, 0) + centroids.at<double>(j, 0));
                     double my = candidate.originY + 0.5 * (centroids.at<double>(i, 1) + centroids.at<double>(j, 1));
                     candidate.eyesAlong = ((mx - ell.x) * c + (my - ell.y) * s) / std::max(1.0, ell.a);
+                    candidate.eyeX = mx;
+                    candidate.eyeY = my;
                     candidate.haveEyes = std::abs(candidate.eyesAlong) > EYE_MIN_ALONG_OFFSET;
                 }
             }
@@ -1527,6 +1536,34 @@ namespace bias
             prevTheta_ = result.theta;
             prevTime_ = timeStamp;
             prevA_ = result.a;
+        }
+
+        // 5. the position of the fish: between its eyes. Where they are not seen, where
+        // they were within the fish (along and across its axis) while they were seen.
+        result.centerX = result.x;
+        result.centerY = result.y;
+        {
+            const double c = std::cos(result.theta), s = std::sin(result.theta);
+            const double a = std::max(1.0, result.a);
+            if (fish.haveEyes) {
+                double dx = fish.eyeX - result.x, dy = fish.eyeY - result.y;
+                double along = (dx * c + dy * s) / a;
+                double across = (-dx * s + dy * c) / a;
+                if (along > 0.0) {
+                    // on the head side: learn where the eyes are within the fish
+                    double w = 1.0 / std::min(eyesSeenFrames_ + 1, EYES_POSITION_FRAMES);
+                    eyesAlongMean_ += w * (along - eyesAlongMean_);
+                    eyesAcrossMean_ += w * (across - eyesAcrossMean_);
+                    eyesSeenFrames_++;
+                }
+                result.x = fish.eyeX;
+                result.y = fish.eyeY;
+                result.eyesSeen = true;
+            }
+            else {
+                result.x += a * (eyesAlongMean_ * c - eyesAcrossMean_ * s);
+                result.y += a * (eyesAlongMean_ * s + eyesAcrossMean_ * c);
+            }
         }
         return result;
     }
