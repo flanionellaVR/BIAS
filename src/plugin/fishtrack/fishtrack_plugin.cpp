@@ -659,6 +659,8 @@ namespace bias
             int ty = std::min(outer.y + outer.height - 1, std::max(outer.y + size.height, yv + size.height / 2));
             cv::putText(panel, label, cv::Point(place.x - 4 - size.width, ty), font, axisFontScale, axisColour, 1, cv::LINE_AA);
             cv::line(panel, cv::Point(place.x - 3, yv), cv::Point(place.x, yv), axisColour, 1);
+            // a thin grid line across the plot, under the curve
+            cv::line(panel, cv::Point(place.x + 1, yv), cv::Point(place.x + place.width - 2, yv), cv::Scalar(60, 60, 60), 1);
         }
         // x axis: a tick every 30 s of capture time, longer at every minute; they move with the plot
         const long long firstTick = (long long)std::ceil((nowBin - place.width + 1) * secondsPerColumn / 30.0);
