@@ -164,6 +164,21 @@ These keys have no field in the dialog. Set them in the BIAS configuration file 
 | `maxTrackQueueLength` | `10000` | frames | Tracked frames kept for the HTTP track commands. The oldest are dropped. Minimum 1. |
 | `previewMaxSize` | `1024` | px | Longer side of the video in the plugin preview. Minimum 64. |
 
+### Fixed parameters
+
+These tracker parameters can not be set in the configuration file; they always have these values. They are listed so that the behaviour is fully described (see also [fishtrack_methods.md](fishtrack_methods.md)).
+
+| Parameter | Value | Unit | Meaning |
+|---|---|---|---|
+| `edgeThreshold` | `0` (off) | - | Factor on the gradient of the background added to the threshold, so that edges of the background need a larger difference. |
+| `rankByDistance` | `false` | - | Rank the blobs by their distance to the last position instead of by their size. |
+| `globalCandidates` | `1` | blobs | With `rankByDistance`: blobs most like the fish in size anywhere in the image, added to find a lost fish again. |
+| `distanceFloor` | `0` | 0 to 1 | Lowest value of the distance likelihood, so that a far candidate much more like the fish can still win. |
+| `confirmLikelihood` | `0` | 0 to 1 | A fish found with a lower likelihood is not used as the place to look for the next one. |
+| `lostAfter` | `0.5` | s | Without path tracking: after this time without the fish, the distance no longer counts ... |
+| `acquireLikelihood` | `0` (off) | 0 to 1 | ... and the fish needs at least this likelihood to be taken again. |
+| `learnFromContinuity` | `false` | - | Learn the mask from frames where the fish moved little and matches the mask (distance likelihood ≥ 0.5, mask likelihood ≥ `maskUpdateLikelihood`), instead of from the overall likelihood. |
+
 Example:
 
 ```json
@@ -227,7 +242,7 @@ The closing brackets are written when the capture stops. If BIAS stops in any ot
 | `frame` | - | Frame count of the frame in BIAS. |
 | `timestamp` | ms since 1970-01-01 (UTC) | When tracking of the frame finished (computer clock). |
 | `capture_time` | s | Time stamp of the frame, from the start of the capture. |
-| `found` | - | true if the fish was found in this frame. If false, ignore the other fish fields. |
+| `found` | - | true if the fish was found in this frame. If false, `x`, `y`, `a`, `b`, `theta` and `area` are `null` (JSON's NA: `None` in Python, `NaN` in pandas and MATLAB), because 0 is a valid position with an origin. The entry is still written, so every tracked frame has one. |
 | `x`, `y` | px | Position of the fish: the midpoint between its eyes. Where the eyes are not seen, the place where they are within the fish, as learned while they were seen. See [Coordinates](#coordinates) for the origin and the direction of y. |
 | `a` | px | Semi-major axis of the ellipse fitted to the fish (2 standard deviations). |
 | `b` | px | Semi-minor axis. |

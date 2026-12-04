@@ -179,12 +179,16 @@ namespace bias
         double x = result.haveOrigin ? ell.x - result.originX : ell.x;
         double y = result.haveOrigin ? result.originY - ell.y : ell.y;
         double theta = result.haveOrigin ? -ell.theta : ell.theta;
-        json += QString("\"x\": %1,").arg(x, 0, 'f', 3);
-        json += QString("\"y\": %1,").arg(y, 0, 'f', 3);
-        json += QString("\"a\": %1,").arg(ell.a, 0, 'f', 3);
-        json += QString("\"b\": %1,").arg(ell.b, 0, 'f', 3);
-        json += QString("\"theta\": %1,").arg(theta, 0, 'f', 5);
-        json += QString("\"area\": %1,").arg(ell.area, 0, 'f', 0);
+        // not found: null (JSON's NA), as 0 is a valid position with an origin
+        auto number = [&](double value, int decimals) {
+            return ell.found ? QString::number(value, 'f', decimals) : QString("null");
+        };
+        json += QString("\"x\": %1,").arg(number(x, 3));
+        json += QString("\"y\": %1,").arg(number(y, 3));
+        json += QString("\"a\": %1,").arg(number(ell.a, 3));
+        json += QString("\"b\": %1,").arg(number(ell.b, 3));
+        json += QString("\"theta\": %1,").arg(number(theta, 5));
+        json += QString("\"area\": %1,").arg(number(ell.area, 0));
         json += QString("\"likelihood_fish\": %1,").arg(ell.likelihoodFish, 0, 'f', 4);
         json += QString("\"likelihood_mask\": %1,").arg(ell.likelihoodMask, 0, 'f', 4);
         json += QString("\"likelihood\": %1,").arg(ell.likelihood, 0, 'f', 4);

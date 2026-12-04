@@ -168,7 +168,7 @@ It draws a fish into the background at several positions and directions (with no
 - **Hold the plugin lock.** Functions marked "lock is held by the caller" must not take it again (`Lockable` is not recursive as used here). Do not call `applyConfig` or `updateUiFromConfig` while holding it: both take it.
 - **No full-size image work on the GUI thread.** `getCurrentImage` reduces the frame before drawing. Keep it that way; a 4504 x 4504 frame takes too long to draw at full size.
 - **`currentImage_` is not copied.** It shares the pixels of the frame. Do not change it in place.
-- **`x`, `y` when not found.** `trackFrame` adds the crop offset also when the fish is not found, so `x`, `y` are not 0 then (and not meaningful). Readers must check `found`.
+- **`x`, `y` when not found.** `trackFrame` adds the crop offset also when the fish is not found, so in memory (HTTP commands, side panel) `x`, `y` are not 0 then. `fishTrackResultToJson` writes `null` for `x`, `y`, `a`, `b`, `theta` and `area` of a not-found entry.
 - **Frames that cannot be tracked are still logged** as not found (for example a wrong frame size). Only one warning is printed per capture.
 - **Coordinates.** `config_` is in background pixels; the tracker works in frame pixels. Use `shiftRoi` and `cameraCrop_` when moving between them, and `cameraImageOrigin()` when talking to the camera window.
 - **Theta sign with an origin.** The track file and the side panel turn the sign of theta with an origin; the direction rose does not (it uses image directions).
