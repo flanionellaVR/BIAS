@@ -34,6 +34,10 @@ namespace bias
         qint64 trackedTime = 0;   // when tracking of the frame finished (ms since epoch)
         double procMs = 0.0;      // time tracking of the frame took
         FishEllipse ellipse;
+        // origin of the coordinates in the track file (FishTrackConfig::originPoints), in
+        // pixels of the whole camera image; without one the file has camera pixels
+        bool haveOrigin = false;
+        double originX = 0.0, originY = 0.0;
     };
 
     QString fishTrackResultToJson(const FishTrackResult& result);
@@ -229,6 +233,17 @@ namespace bias
             bool handlePreviewMouse(QEvent *event);
             QTimer *statsTimer_;
 
+            // Clicking the points of the origin on the background preview: a left click adds
+            // one, a right click removes the nearest; a zoom of the pixels around the mouse
+            QPushButton *originPointsButton_;
+            QLabel *originLabel_;
+            QList<QPointF> uiOriginPoints_; // in the dialog, applied with Apply or Done
+            bool zoomVisible_ = false;
+            QPointF zoomImagePos_;           // mouse position, in pixels of the background image
+            bool handleOriginMouse(QEvent *event);
+            void updateOriginLabel();
+            void drawOrigin(cv::Mat& image, const FishTrackConfig& config, double scale, cv::Point2d offset) const;
+
         private slots:
 
             void applyPushButtonClicked();
@@ -241,6 +256,7 @@ namespace bias
             void autoFitRoiButtonClicked();
             void roiValuesChanged();
             void updateStatsLabel();
+            void originPointsButtonToggled(bool checked);
     };
 }
 

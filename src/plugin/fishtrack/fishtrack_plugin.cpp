@@ -3,6 +3,8 @@
 #include <opencv2/imgproc/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <QCheckBox>
+#include <QLineF>
+#include <QPainter>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
@@ -173,11 +175,15 @@ namespace bias
         json += QString("\"timestamp\": %1,").arg(result.trackedTime);
         json += QString("\"capture_time\": %1,").arg(result.captureTime, 0, 'f', 6);
         json += QString("\"found\": %1,").arg(ell.found ? "true" : "false");
-        json += QString("\"x\": %1,").arg(ell.x, 0, 'f', 3);
-        json += QString("\"y\": %1,").arg(ell.y, 0, 'f', 3);
+        // with an origin: from it, x to the right, y up, so theta turns the other way
+        double x = result.haveOrigin ? ell.x - result.originX : ell.x;
+        double y = result.haveOrigin ? result.originY - ell.y : ell.y;
+        double theta = result.haveOrigin ? -ell.theta : ell.theta;
+        json += QString("\"x\": %1,").arg(x, 0, 'f', 3);
+        json += QString("\"y\": %1,").arg(y, 0, 'f', 3);
         json += QString("\"a\": %1,").arg(ell.a, 0, 'f', 3);
         json += QString("\"b\": %1,").arg(ell.b, 0, 'f', 3);
-        json += QString("\"theta\": %1,").arg(ell.theta, 0, 'f', 5);
+        json += QString("\"theta\": %1,").arg(theta, 0, 'f', 5);
         json += QString("\"area\": %1,").arg(ell.area, 0, 'f', 0);
         json += QString("\"likelihood_fish\": %1,").arg(ell.likelihoodFish, 0, 'f', 4);
         json += QString("\"likelihood_mask\": %1,").arg(ell.likelihoodMask, 0, 'f', 4);
@@ -485,6 +491,7 @@ namespace bias
             // the frame may be a crop of the camera image: draw in its coordinates
             const FishTrackParams params = shiftRoi(config_.track, currentImageOffset_);
             drawRoi(preview, params, scale, cv::Scalar(0, 255, 255), 1);
+            drawOrigin(preview, config_, scale, cv::Point2d(currentImageOffset_.x, currentImageOffset_.y));
             FishEllipse ell = result_.ellipse;
             ell.x -= currentImageOffset_.x;
             ell.y -= currentImageOffset_.y;
@@ -538,8 +545,17 @@ namespace bias
                 lines << QString("position\tstill image, not tracked");
             }
             else if (ell.found) {
-                lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
-                lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
+                if (result_.haveOrigin) {
+                    // from the origin, y up (as in the track file)
+                    lines << QString("position\t(%1, %2) from origin").arg(ell.x - result_.originX, 0, 'f', 0)
+                            .arg(result_.originY - ell.y, 0, 'f', 0);
+                    double degrees = std::fmod(-ell.theta * 180.0 / CV_PI + 360.0, 360.0);
+                    lines << QString("orientation\t%1 deg, counterclockwise").arg(degrees, 0, 'f', 0);
+                }
+                else {
+                    lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
+                    lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
+                }
                 lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
             }
             else {
@@ -1086,6 +1102,12 @@ namespace bias
             nextBgVideoTime_ = frame.timeStamp + config_.bgVideoInterval;
         }
         result.trackedTime = QDateTime::currentMSecsSinceEpoch();
+        QPointF originPos;
+        if (config_.origin(originPos)) {
+            result.haveOrigin = true;
+            result.originX = originPos.x();
+            result.originY = originPos.y();
+        }
         result_ = result;
 
         stats_.framesProcessed++;
@@ -1436,6 +1458,17 @@ namespace bias
                 "afterwards. If it ran at its highest frame rate, it runs at the higher maximum of the smaller image. "
                 "Recorded videos are cropped as well.");
 
+        originPointsButton_ = new QPushButton("Set origin points", this);
+        originPointsButton_->setCheckable(true);
+        originPointsButton_->setToolTip("While pressed: on the background image a left click adds a point, a right click "
+                "removes the nearest one. Rectangle ROI: 4 points, the origin (0,0) is their mean. Circle ROI: 3 points on "
+                "the circumference, the origin is the centre of the circle. Positions are then from the origin, "
+                "x to the right, y up, in camera pixels.");
+        originLabel_ = new QLabel(this);
+        QHBoxLayout *originLayout = new QHBoxLayout();
+        originLayout->addWidget(originPointsButton_);
+        originLayout->addWidget(originLabel_, 1);
+
         trackFilePathLineEdit_ = new QLineEdit(this);
         trackFilePathLineEdit_->setToolTip("File for the track. Empty: next to the video file, if logging is on");
         trackFilePathButton_ = new QPushButton("...", this);
@@ -1468,6 +1501,7 @@ namespace bias
         formLayout->addRow("Circle", roiLayout);
         formLayout->addRow("Rectangle", roiRectLayout);
         formLayout->addRow("", cropCameraCheckBox_);
+        formLayout->addRow("Origin", originLayout);
         formLayout->addRow("Background fade time (s)", bgFadeTimeSpinBox_);
         formLayout->addRow("Candidates per frame", maxCandidatesSpinBox_);
         formLayout->addRow("Speed scale (pixels per second)", speedScaleSpinBox_);
@@ -1519,6 +1553,7 @@ namespace bias
         connect(algorithmComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(roiTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(autoFitRoiButton_, SIGNAL(clicked()), this, SLOT(autoFitRoiButtonClicked()));
+        connect(originPointsButton_, SIGNAL(toggled(bool)), this, SLOT(originPointsButtonToggled(bool)));
         for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
                 roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
             connect(box, SIGNAL(valueChanged(double)), this, SLOT(roiValuesChanged()));
@@ -1566,6 +1601,8 @@ namespace bias
         showForegroundCheckBox_->setChecked(config.showForeground);
         cropCameraCheckBox_->setChecked(config.cropCamera);
         trackFilePathLineEdit_->setText(config.trackFilePath);
+        uiOriginPoints_ = config.originPoints;
+        updateOriginLabel();
         setUiEnabled();
         updateBgPreview();
     }
@@ -1600,6 +1637,7 @@ namespace bias
         cv::Mat rgb;
         cv::cvtColor(bgPreviewGray_, rgb, cv::COLOR_GRAY2RGB);
         drawRoi(rgb, config.track, 1.0 / bgPreviewStep_, cv::Scalar(255, 255, 0), 2);
+        drawOrigin(rgb, config, 1.0 / bgPreviewStep_, cv::Point2d(0.0, 0.0));
         if (config.cropCamera && config.track.roiType != FISH_ROI_NONE) {
             // what the camera will send
             acquireLock();
@@ -1625,7 +1663,130 @@ namespace bias
         if (size.isEmpty()) {
             return;
         }
-        bgPreviewLabel_->setPixmap(bgPreviewPixmap_.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        QPixmap scaled = bgPreviewPixmap_.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        acquireLock();
+        cv::Mat bgImage = bgImage_;
+        releaseLock();
+        if (zoomVisible_ && originPointsButton_->isChecked() && !bgImage.empty() && bgImage.type() == CV_8UC1) {
+            // The pixels around the mouse, one camera pixel per screen pixel, in the corner
+            // of the image opposite to the mouse; a crosshair where the mouse is
+            const int zoomSize = std::min(240, std::min(scaled.width(), scaled.height()) / 2);
+            int cx = cvRound(zoomImagePos_.x()), cy = cvRound(zoomImagePos_.y());
+            cv::Rect wanted(cx - zoomSize / 2, cy - zoomSize / 2, zoomSize, zoomSize);
+            cv::Rect inside = wanted & cv::Rect(0, 0, bgImage.cols, bgImage.rows);
+            cv::Mat zoom(zoomSize, zoomSize, CV_8UC1, cv::Scalar(0));
+            if (!inside.empty()) {
+                bgImage(inside).copyTo(zoom(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
+            }
+            cv::Mat zoomRgb;
+            cv::cvtColor(zoom, zoomRgb, cv::COLOR_GRAY2RGB);
+            // the points clicked so far
+            for (const QPointF& p : uiOriginPoints_) {
+                cv::Point q(cvRound(p.x()) - wanted.x, cvRound(p.y()) - wanted.y);
+                cv::circle(zoomRgb, q, 4, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
+            }
+            const int c = zoomSize / 2;
+            cv::line(zoomRgb, cv::Point(c, 0), cv::Point(c, c - 3), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c, c + 3), cv::Point(c, zoomSize - 1), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(0, c), cv::Point(c - 3, c), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c + 3, c), cv::Point(zoomSize - 1, c), cv::Scalar(0, 255, 0), 1);
+            cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
+            QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
+            bool mouseLeft = zoomImagePos_.x() < bgImage.cols / 2.0;
+            bool mouseTop = zoomImagePos_.y() < bgImage.rows / 2.0;
+            int x = mouseLeft ? scaled.width() - zoomSize - 4 : 4;
+            int y = mouseTop ? scaled.height() - zoomSize - 4 : 4;
+            QPainter painter(&scaled);
+            painter.drawImage(x, y, zoomImage);
+            painter.setPen(QColor(255, 255, 0));
+            painter.drawText(x + 4, y + zoomSize - 6, QString("(%1, %2)").arg(cx).arg(cy));
+        }
+        bgPreviewLabel_->setPixmap(scaled);
+    }
+
+    // The points of the origin (white rings) and the origin (magenta cross). scale: image
+    // pixels per pixel of the configuration; offset: where the image is in those pixels.
+    void FishTrackPlugin::drawOrigin(cv::Mat& image, const FishTrackConfig& config, double scale, cv::Point2d offset) const
+    {
+        for (const QPointF& p : config.originPoints) {
+            cv::Point q(cvRound((p.x() - offset.x) * scale), cvRound((p.y() - offset.y) * scale));
+            cv::circle(image, q, 5, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+        }
+        QPointF originPos;
+        if (config.origin(originPos)) {
+            cv::Point q(cvRound((originPos.x() - offset.x) * scale), cvRound((originPos.y() - offset.y) * scale));
+            cv::drawMarker(image, q, cv::Scalar(255, 0, 255), cv::MARKER_CROSS, 16, 2);
+        }
+    }
+
+    void FishTrackPlugin::updateOriginLabel()
+    {
+        int needed = FishTrackConfig::originPointsNeeded((FishRoiType)roiTypeComboBox_->currentIndex());
+        if (needed == 0) {
+            originLabel_->setText("needs a rectangle or circle ROI");
+            return;
+        }
+        FishTrackConfig config;
+        config.track.roiType = (FishRoiType)roiTypeComboBox_->currentIndex();
+        config.originPoints = uiOriginPoints_;
+        QPointF originPos;
+        if (config.origin(originPos)) {
+            originLabel_->setText(QString("%1 points, origin at (%2, %3)").arg(needed)
+                    .arg(originPos.x(), 0, 'f', 1).arg(originPos.y(), 0, 'f', 1));
+        }
+        else {
+            originLabel_->setText(QString("%1 of %2 points: camera pixels").arg(uiOriginPoints_.size()).arg(needed));
+        }
+    }
+
+    void FishTrackPlugin::originPointsButtonToggled(bool checked)
+    {
+        zoomVisible_ = false;
+        bgPreviewLabel_->setCursor(checked ? Qt::CrossCursor : Qt::ArrowCursor);
+        scaleBgPreview();
+    }
+
+    // Left click: add a point (up to the number the ROI needs); right click: remove the
+    // nearest point; moving: the zoom follows the mouse
+    bool FishTrackPlugin::handleOriginMouse(QEvent *event)
+    {
+        if (!originPointsButton_->isChecked()) {
+            return false;
+        }
+        QEvent::Type type = event->type();
+        if (type == QEvent::Leave) {
+            zoomVisible_ = false;
+            scaleBgPreview();
+            return false;
+        }
+        if (type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease) {
+            return false;
+        }
+        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
+        QPointF p;
+        if (!previewToImage(mouse->pos(), p)) {
+            return true;
+        }
+        bool onImage = p.x() >= 0.0 && p.y() >= 0.0 && p.x() < bgPreviewFullSize_.width && p.y() < bgPreviewFullSize_.height;
+        if (type == QEvent::MouseButtonPress && onImage) {
+            int needed = FishTrackConfig::originPointsNeeded((FishRoiType)roiTypeComboBox_->currentIndex());
+            if (mouse->button() == Qt::LeftButton && uiOriginPoints_.size() < needed) {
+                uiOriginPoints_.append(QPointF(std::floor(p.x()), std::floor(p.y())));
+            }
+            else if (mouse->button() == Qt::RightButton && !uiOriginPoints_.isEmpty()) {
+                int nearest = 0;
+                for (int i = 1; i < uiOriginPoints_.size(); i++) {
+                    if (QLineF(p, uiOriginPoints_[i]).length() < QLineF(p, uiOriginPoints_[nearest]).length()) nearest = i;
+                }
+                uiOriginPoints_.removeAt(nearest);
+            }
+            updateOriginLabel();
+            updateBgPreview();
+        }
+        zoomVisible_ = onImage;
+        zoomImagePos_ = p;
+        scaleBgPreview();
+        return true;
     }
 
     // Scale the background image again when its label changes size; mouse editing of the ROI
@@ -1635,7 +1796,7 @@ namespace bias
             if (event->type() == QEvent::Resize) {
                 scaleBgPreview();
             }
-            else if (handlePreviewMouse(event)) {
+            else if (handleOriginMouse(event) || handlePreviewMouse(event)) {
                 return true;
             }
         }
@@ -1867,6 +2028,7 @@ namespace bias
         config.showForeground = showForegroundCheckBox_->isChecked();
         config.cropCamera = cropCameraCheckBox_->isChecked();
         config.trackFilePath = trackFilePathLineEdit_->text().trimmed();
+        config.originPoints = uiOriginPoints_;
     }
 
     void FishTrackPlugin::setUiEnabled()
@@ -1896,6 +2058,11 @@ namespace bias
         roiTypeComboBox_->setEnabled(trackMode);
         autoFitRoiButton_->setEnabled(trackMode && !bgPreviewPixmap_.isNull());
         cropCameraCheckBox_->setEnabled(trackMode);
+        bool originPossible = trackMode && (circle || rectangle) && !bgPreviewPixmap_.isNull();
+        if (!originPossible && originPointsButton_->isChecked()) {
+            originPointsButton_->setChecked(false);
+        }
+        originPointsButton_->setEnabled(originPossible);
         roiCenterXSpinBox_->setEnabled(trackMode && circle);
         roiCenterYSpinBox_->setEnabled(trackMode && circle);
         roiRadiusSpinBox_->setEnabled(trackMode && circle);
@@ -1971,6 +2138,7 @@ namespace bias
     void FishTrackPlugin::uiSelectionChanged()
     {
         setUiEnabled();
+        updateOriginLabel();
         updateBgPreview();
     }
 

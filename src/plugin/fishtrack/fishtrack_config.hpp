@@ -3,6 +3,8 @@
 
 #include "fish_tracker.hpp"
 #include "rtn_status.hpp"
+#include <QList>
+#include <QPointF>
 #include <QString>
 #include <QVariantMap>
 
@@ -28,6 +30,15 @@ namespace bias
             // While the background follows the scene (track.bgFadeTime), it is added to a
             // video file next to the background image every this many seconds. 0: no video.
             double bgVideoInterval;
+            // Points clicked on the background image (its pixels) that define the origin
+            // (0,0) of the coordinates in the track file and in the preview: with a
+            // rectangle ROI 4 points, the origin is their mean; with a circle ROI 3 points
+            // on the circumference, the origin is the centre of their circle. x points to
+            // the right, y up. Without the right number of points: camera pixels as before.
+            QList<QPointF> originPoints;
+
+            static int originPointsNeeded(FishRoiType roiType); // 0: none for this ROI
+            bool origin(QPointF& originPos) const;
 
             QVariantMap toMap() const;
             RtnStatus fromMap(QVariantMap configMap);

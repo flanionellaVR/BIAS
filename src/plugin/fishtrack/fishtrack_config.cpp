@@ -1,4 +1,5 @@
 #include "fishtrack_config.hpp"
+#include <cmath>
 
 namespace bias
 {
@@ -15,9 +16,45 @@ namespace bias
         bgVideoInterval = 30.0;
     }
 
+    int FishTrackConfig::originPointsNeeded(FishRoiType roiType)
+    {
+        if (roiType == FISH_ROI_RECTANGLE) return 4;
+        if (roiType == FISH_ROI_CIRCLE) return 3;
+        return 0;
+    }
+
+    bool FishTrackConfig::origin(QPointF& originPos) const
+    {
+        int needed = originPointsNeeded(track.roiType);
+        if (needed == 0 || originPoints.size() != needed) {
+            return false;
+        }
+        if (needed == 4) {
+            originPos = (originPoints[0] + originPoints[1] + originPoints[2] + originPoints[3]) / 4.0;
+            return true;
+        }
+        // the centre of the circle through three points
+        const QPointF a = originPoints[0], b = originPoints[1], c = originPoints[2];
+        double d = 2.0 * (a.x() * (b.y() - c.y()) + b.x() * (c.y() - a.y()) + c.x() * (a.y() - b.y()));
+        if (std::abs(d) < 1e-9) {
+            return false; // on one line
+        }
+        double a2 = a.x() * a.x() + a.y() * a.y();
+        double b2 = b.x() * b.x() + b.y() * b.y();
+        double c2 = c.x() * c.x() + c.y() * c.y();
+        originPos = QPointF((a2 * (b.y() - c.y()) + b2 * (c.y() - a.y()) + c2 * (a.y() - b.y())) / d,
+                (a2 * (c.x() - b.x()) + b2 * (a.x() - c.x()) + c2 * (b.x() - a.x())) / d);
+        return true;
+    }
+
     QVariantMap FishTrackConfig::toMap() const
     {
         QVariantMap configMap;
+        QVariantList points;
+        for (const QPointF& p : originPoints) {
+            points.append(QVariant(QVariantList{ p.x(), p.y() }));
+        }
+        configMap.insert("originPoints", points);
         configMap.insert("computeBgMode", computeBgMode);
         configMap.insert("bgImageFilePath", bgImageFilePath);
         configMap.insert("nFramesSkipBgEst", nFramesSkipBgEst);
@@ -196,6 +233,21 @@ namespace bias
         readBool("showForeground", showForeground);
         readInt("previewMaxSize", previewMaxSize, 64);
         readBool("cropCamera", cropCamera);
+        if (configMap.contains("originPoints")) {
+            // a list of [x, y]
+            QList<QPointF> points;
+            bool ok = configMap["originPoints"].canConvert<QVariantList>();
+            for (const QVariant& item : configMap["originPoints"].toList()) {
+                QVariantList xy = item.toList();
+                bool okX = false, okY = false;
+                double x = xy.size() == 2 ? xy[0].toDouble(&okX) : 0.0;
+                double y = xy.size() == 2 ? xy[1].toDouble(&okY) : 0.0;
+                if (!okX || !okY) { ok = false; break; }
+                points.append(QPointF(x, y));
+            }
+            if (ok) originPoints = points;
+            else { rtnStatus.success = false; rtnStatus.appendMessage(QString("originPoints must be a list of [x, y]")); }
+        }
         return rtnStatus;
     }
 }
