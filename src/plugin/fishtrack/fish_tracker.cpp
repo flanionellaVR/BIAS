@@ -1324,15 +1324,60 @@ namespace bias
             pickedUpTime_ = timeStamp;
             pickedUpX_ = result.x;
             pickedUpY_ = result.y;
+            pickedUpPath_.clear();
+            pickedUpPath_.emplace_back(result.x, result.y, timeStamp);
+            fishLikelihoodMean_ = fish.likelihoodFish;
+            fishLikelihoodTime_ = timeStamp;
         }
-        else if (pickedUp_ && std::hypot(result.x - pickedUpX_, result.y - pickedUpY_) > MOVED_SEMI_AXES * result.a) {
-            pickedUp_ = false; // it moved on: what it does from now on is not a pick-up
+        else if (pickedUp_) {
+            bool movedOn;
+            if (params_.boutWindow > 0.0) {
+                // a swim bout: half a semi-axis within boutWindow
+                pickedUpPath_.emplace_back(result.x, result.y, timeStamp);
+                while (pickedUpPath_.size() > 1 && timeStamp - pickedUpPath_.front().z > params_.boutWindow) {
+                    pickedUpPath_.pop_front();
+                }
+                movedOn = false;
+                for (const cv::Point3d& p : pickedUpPath_) {
+                    if (std::hypot(result.x - p.x, result.y - p.y) > 0.5 * result.a) {
+                        movedOn = true;
+                        break;
+                    }
+                }
+            }
+            else {
+                movedOn = std::hypot(result.x - pickedUpX_, result.y - pickedUpY_) > MOVED_SEMI_AXES * result.a;
+            }
+            if (movedOn) {
+                pickedUp_ = false; // it moved on: what it does from now on is not a pick-up
+                pickedUpPath_.clear();
+            }
         }
-        if (pickedUp_ && params_.pickedUpMustMove && params_.mustMoveWithin > 0.0
-                && timeStamp - pickedUpTime_ > params_.mustMoveWithin) {
-            // it stayed: not the fish. Lost again, and this place is not taken again.
-            staticSpots_.push_back({pickedUpX_, pickedUpY_, 2.0 * result.a, timeStamp});
+        // what is followed has to keep looking like the fish
+        bool unlike = false;
+        if (useMask && params_.minFollowFishLikelihood > 0.0 && params_.fishLikelihoodWindow > 0.0) {
+            if (fishLikelihoodTime_ < 0.0) {
+                fishLikelihoodMean_ = std::max(fish.likelihoodFish, params_.minFollowFishLikelihood);
+            }
+            else {
+                double w = 1.0 - std::exp(-std::max(0.0, timeStamp - fishLikelihoodTime_) / params_.fishLikelihoodWindow);
+                fishLikelihoodMean_ += w * (fish.likelihoodFish - fishLikelihoodMean_);
+            }
+            fishLikelihoodTime_ = timeStamp;
+            unlike = fishLikelihoodMean_ < params_.minFollowFishLikelihood;
+        }
+        bool stayed = pickedUp_ && params_.pickedUpMustMove && params_.mustMoveWithin > 0.0
+                && timeStamp - pickedUpTime_ > params_.mustMoveWithin;
+        if (stayed || unlike) {
+            // it stayed, or it does not look like the fish: not the fish. Lost again, and
+            // this place is not taken again.
+            if (stayed) {
+                staticSpots_.push_back({pickedUpX_, pickedUpY_, 2.0 * result.a, timeStamp});
+            }
+            staticSpots_.push_back({result.x, result.y, 2.0 * result.a, timeStamp});
             pickedUp_ = false;
+            pickedUpPath_.clear();
+            fishLikelihoodTime_ = -1.0;
             lastFoundTime_ = timeStamp - params_.moveToAcquireAfter - 1.0;
             updateBackground(frame, timeStamp, nullptr);
             FishEllipse none;

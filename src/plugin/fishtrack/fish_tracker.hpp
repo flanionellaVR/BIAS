@@ -183,6 +183,15 @@ namespace bias
         // too (as right after learning); else it is dropped and its place is not taken
         // again until the background has faded there.
         bool pickedUpMustMove = true;
+        // ... and leaving means a swim bout: half a semi-axis within boutWindow seconds.
+        // Dirt drifting with the water (about 3 px/s) moves on as well, but never that
+        // fast; the larva swims in bouts of 100 px/s and more. 0: any movement counts.
+        double boutWindow = 0.3;
+        // Whatever is followed is dropped as not the fish once its fish likelihood,
+        // averaged over about fishLikelihoodWindow seconds, falls below this. Drifting
+        // dirt had 0 to 0.15, the larva 0.5 to 0.85. 0: off.
+        double minFollowFishLikelihood = 0.2;
+        double fishLikelihoodWindow = 3.0;
         // Of two candidates closer than this many semi-axes (of the larger one), only the
         // one nearer the centre of the ROI is kept: the other is the fish mirrored by the
         // glass wall. 0: off.
@@ -367,6 +376,9 @@ namespace bias
             bool pickedUp_ = false;         // what is followed was picked up after a loss ...
             double pickedUpTime_ = 0.0;     // ... then, at
             double pickedUpX_ = 0.0, pickedUpY_ = 0.0;
+            std::deque<cv::Point3d> pickedUpPath_;  // x, y, time since the pick-up
+            double fishLikelihoodMean_ = 1.0;       // of what is followed, over fishLikelihoodWindow
+            double fishLikelihoodTime_ = -1.0;      // when it was last updated (< 0: not yet)
             void applyContinuity(std::vector<Candidate>& candidates, double timeStamp);
             bool lost_;           // not found for longer than lostAfter (this frame)
             bool haveAnchor_;     // place and time from which the fish has not moved a body length

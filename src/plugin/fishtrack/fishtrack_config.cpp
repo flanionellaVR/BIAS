@@ -59,6 +59,9 @@ namespace bias
         configMap.insert("movedRadius", track.movedRadius);
         configMap.insert("acquireMinFishLikelihood", track.acquireMinFishLikelihood);
         configMap.insert("pickedUpMustMove", track.pickedUpMustMove);
+        configMap.insert("boutWindow", track.boutWindow);
+        configMap.insert("minFollowFishLikelihood", track.minFollowFishLikelihood);
+        configMap.insert("fishLikelihoodWindow", track.fishLikelihoodWindow);
         configMap.insert("reflectionDistance", track.reflectionDistance);
         configMap.insert("tankLeft", track.tankLeft);
         configMap.insert("tankTop", track.tankTop);
@@ -168,6 +171,9 @@ namespace bias
         readDouble("movedRadius", track.movedRadius);
         readDouble("acquireMinFishLikelihood", track.acquireMinFishLikelihood);
         readBool("pickedUpMustMove", track.pickedUpMustMove);
+        readDouble("boutWindow", track.boutWindow);
+        readDouble("minFollowFishLikelihood", track.minFollowFishLikelihood);
+        readDouble("fishLikelihoodWindow", track.fishLikelihoodWindow);
         readDouble("reflectionDistance", track.reflectionDistance);
         readDouble("tankLeft", track.tankLeft);
         readDouble("tankTop", track.tankTop);
