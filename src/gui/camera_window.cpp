@@ -3764,12 +3764,16 @@ namespace bias
             painter.drawRect(0, 0, zoomSize - 1, zoomSize - 1);
             painter.drawText(4, zoomSize - 6, QString("(%1, %2)").arg(cx).arg(cy));
         }
-        // next to the mouse, on the side towards the centre of the image
+        // The centre of the zoom on the line from the mouse to the centre of the image,
+        // a little more than half the zoom size from the mouse
         const int ZOOM_OFFSET = 16;
-        bool mouseLeft = shownPos.x() < pixmapShown.width()/2.0;
-        bool mouseTop = shownPos.y() < pixmapShown.height()/2.0;
-        int x = mouseLeft ? int(shownPos.x()) + ZOOM_OFFSET : int(shownPos.x()) - ZOOM_OFFSET - zoomSize;
-        int y = mouseTop ? int(shownPos.y()) + ZOOM_OFFSET : int(shownPos.y()) - ZOOM_OFFSET - zoomSize;
+        double dx = pixmapShown.width()/2.0 - shownPos.x();
+        double dy = pixmapShown.height()/2.0 - shownPos.y();
+        double length = std::hypot(dx, dy);
+        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
+        double distance = zoomSize/2.0 + ZOOM_OFFSET;
+        int x = qRound(shownPos.x() + dx/length*distance - zoomSize/2.0);
+        int y = qRound(shownPos.y() + dy/length*distance - zoomSize/2.0);
         x = qMax(0, qMin(pixmapShown.width() - zoomSize, x));
         y = qMax(0, qMin(pixmapShown.height() - zoomSize, y));
         QPainter painter(&pixmapShown);
