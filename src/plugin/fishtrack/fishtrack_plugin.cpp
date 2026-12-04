@@ -602,6 +602,14 @@ namespace bias
     // The scale goes to the 99th percentile of the speeds shown. lock is held by the caller.
     void FishTrackPlugin::drawSpeedPlot(cv::Mat& panel, cv::Rect place)
     {
+        // the y axis with its labels takes the left of place, the plot the rest
+        const int font = cv::FONT_HERSHEY_SIMPLEX;
+        const double axisFontScale = 0.35;
+        const cv::Scalar axisColour(200, 200, 200);
+        const int axisWidth = cv::getTextSize("00000", font, axisFontScale, 1, nullptr).width + 6;
+        const cv::Rect outer = place;
+        place = cv::Rect(outer.x + axisWidth, outer.y, std::max(1, outer.width - axisWidth), outer.height);
+        cv::rectangle(panel, outer, cv::Scalar(40, 40, 40), cv::FILLED);
         cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
         cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
         if (motion_.empty()) {
@@ -642,6 +650,25 @@ namespace bias
         double step = std::pow(10.0, std::floor(std::log10(top)));
         top = top <= step ? step : top <= 2.0 * step ? 2.0 * step : top <= 5.0 * step ? 5.0 * step : 10.0 * step;
         auto yFor = [&](double v) { return place.y + place.height - 1 - (int)std::min(place.height - 1.0, v / top * (place.height - 1)); };
+        // y axis: 0, half and the top of the scale (px/s), right-aligned next to the plot
+        for (double v : {0.0, top / 2.0, top}) {
+            std::string label = QString::number(v, 'f', 0).toStdString();
+            int baseline = 0;
+            cv::Size size = cv::getTextSize(label, font, axisFontScale, 1, &baseline);
+            int yv = yFor(v);
+            int ty = std::min(outer.y + outer.height - 1, std::max(outer.y + size.height, yv + size.height / 2));
+            cv::putText(panel, label, cv::Point(place.x - 4 - size.width, ty), font, axisFontScale, axisColour, 1, cv::LINE_AA);
+            cv::line(panel, cv::Point(place.x - 3, yv), cv::Point(place.x, yv), axisColour, 1);
+        }
+        // x axis: a tick every 30 s of capture time, longer at every minute; they move with the plot
+        const long long firstTick = (long long)std::ceil((nowBin - place.width + 1) * secondsPerColumn / 30.0);
+        for (long long tick = std::max(0ll, firstTick); tick * 30.0 <= (nowBin + 1) * secondsPerColumn; tick++) {
+            int column = place.width - 1 - (int)(nowBin - (long long)std::floor(tick * 30.0 / secondsPerColumn));
+            if (column < 0 || column >= place.width) continue;
+            int length = tick % 2 == 0 ? std::max(6, place.height / 6) : std::max(3, place.height / 14);
+            int bottom = place.y + place.height - 1;
+            cv::line(panel, cv::Point(place.x + column, bottom), cv::Point(place.x + column, bottom - length), axisColour, 1);
+        }
         cv::Point last(-1, -1);
         for (int c = 0; c < place.width; c++) {
             std::vector<float>& v = columns[c];
