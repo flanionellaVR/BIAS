@@ -37,7 +37,8 @@ namespace bias
     QRect ImageLabel::getPixmapRect()
     {
         QRect pixmapRect;
-        const QPixmap *pixmapPtr = pixmap();
+        const QPixmap pixmapCopy = pixmap(Qt::ReturnByValue);
+        const QPixmap *pixmapPtr = pixmapCopy.isNull() ? nullptr : &pixmapCopy;
         if (pixmapPtr != 0)
         {
             QRect labelRect =  contentsRect();
@@ -119,7 +120,8 @@ namespace bias
         ok = false;
         QPoint posInPixmap;
 
-        const QPixmap *pixmapPtr = pixmap();
+        const QPixmap pixmapCopy = pixmap(Qt::ReturnByValue);
+        const QPixmap *pixmapPtr = pixmapCopy.isNull() ? nullptr : &pixmapCopy;
         if (pixmapPtr != 0)
         {
             QRect pixmapRect = getPixmapRect();

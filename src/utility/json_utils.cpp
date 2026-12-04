@@ -8,7 +8,7 @@ namespace bias
     {
         // Week and kludgey json pretty printer.
         QByteArray jsonArrayNew;
-        unsigned int pos = 0;
+        int pos = 0;
         unsigned int indentLevel = 0;
         unsigned int indentStep = JSON_INDENT_STEP;
         unsigned int indent = 0;
@@ -49,7 +49,7 @@ namespace bias
             else if (jsonArray[pos] == '[')
             {
                 jsonArrayNew.append(jsonArray[pos]);
-                for (unsigned int tempPos=pos+1; tempPos<jsonArray.size(); tempPos++)
+                for (int tempPos=pos+1; tempPos<jsonArray.size(); tempPos++)
                 {
                     isInnerList = false;
                     if (jsonArray[tempPos] == ']')

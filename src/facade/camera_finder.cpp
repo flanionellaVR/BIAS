@@ -57,7 +57,7 @@ namespace bias {
 
     unsigned int CameraFinder::numberOfCameras() 
     {
-        return guidSet_.size();
+        return static_cast<unsigned int>(guidSet_.size());
     }
 
     Guid CameraFinder::getGuidByIndex(unsigned int index)
