@@ -460,6 +460,20 @@ namespace bias
 
     // Image for the "Plugin Preview" tab. The frame is reduced before anything is
     // drawn, the GUI thread never handles a full size image.
+    // Top left corner of a zoom of size x size in an image of width x height: its centre on
+    // the line from the mouse (mx, my) to the centre of the image, size / 2 + offset from
+    // the mouse; kept inside the image
+    static cv::Point zoomCornerTowardsCentre(double mx, double my, int width, int height, int size, int offset)
+    {
+        double dx = width / 2.0 - mx, dy = height / 2.0 - my;
+        double length = std::hypot(dx, dy);
+        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
+        double distance = size / 2.0 + offset;
+        int x = cvRound(mx + dx / length * distance - size / 2.0);
+        int y = cvRound(my + dy / length * distance - size / 2.0);
+        return cv::Point(std::max(0, std::min(width - size, x)), std::max(0, std::min(height - size, y)));
+    }
+
     void FishTrackPlugin::setPreviewHover(bool hovering, QPointF imagePos, double displayScale)
     {
         acquireLock();
@@ -517,8 +531,8 @@ namespace bias
         cv::putText(zoomBgr, text.toStdString(), cv::Point(cvRound(4 / previewDisplayScale_), zoomSize - cvRound(6 / previewDisplayScale_)),
                 cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(0, 255, 255), thick, cv::LINE_AA);
         const int offset = cvRound(OFFSET_SCREEN / previewDisplayScale_);
-        int x = mx < preview.cols / 2.0 ? cvRound(mx) + offset : cvRound(mx) - offset - zoomSize;
-        int y = my < preview.rows / 2.0 ? cvRound(my) + offset : cvRound(my) - offset - zoomSize;
+        cv::Point corner = zoomCornerTowardsCentre(mx, my, preview.cols, preview.rows, zoomSize, offset);
+        int x = corner.x, y = corner.y;
         x = std::max(0, std::min(preview.cols - zoomSize, x));
         y = std::max(0, std::min(preview.rows - zoomSize, y));
         zoomBgr.copyTo(preview(cv::Rect(x, y, zoomSize, zoomSize)));
@@ -1759,12 +1773,11 @@ namespace bias
             cv::line(zoomRgb, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), cv::Scalar(0, 255, 0), 1);
             cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
             QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
-            // next to the mouse, on the side towards the centre of the image
             const int offset = 16;
             double shownScale = (double)scaled.width() / bgImage.cols;
-            int mx = cvRound(zoomImagePos_.x() * shownScale), my = cvRound(zoomImagePos_.y() * shownScale);
-            int x = mx < scaled.width() / 2 ? mx + offset : mx - offset - zoomSize;
-            int y = my < scaled.height() / 2 ? my + offset : my - offset - zoomSize;
+            cv::Point corner = zoomCornerTowardsCentre(zoomImagePos_.x() * shownScale, zoomImagePos_.y() * shownScale,
+                    scaled.width(), scaled.height(), zoomSize, offset);
+            int x = corner.x, y = corner.y;
             x = std::max(0, std::min(scaled.width() - zoomSize, x));
             y = std::max(0, std::min(scaled.height() - zoomSize, y));
             QPainter painter(&scaled);
