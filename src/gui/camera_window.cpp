@@ -3685,32 +3685,86 @@ namespace bias
 
         // The frame count and the skipped frame warning are in the status line below
         // the image (see updateStatusLabel), not drawn over it
+        if (imageLabelPtr == pluginImageLabelPtr_)
+        {
+            drawPluginZoom(pixmapScaled, scaleFactor);
+        }
         imageLabelPtr -> setPixmap(pixmapScaled);
+    }
+
+
+    // While the mouse is over the video of the plugin preview: the camera pixels around
+    // it, each at least one screen pixel (drawn after the preview is scaled, so they are
+    // not scaled again), with a small crosshair and the pixel coordinates. The centre of
+    // the zoom is on the line from the mouse to the centre of the video, the mouse at
+    // least ZOOM_MOUSE_GAP pixels outside of it.
+    void CameraWindow::drawPluginZoom(QPixmap &pixmapShown, float scaleFactor)
+    {
+        const int ZOOM_SIZE = 240;       // screen pixels
+        const int ZOOM_MAGNIFICATION = 1; // screen pixels per camera pixel, at least 1
+        const int ZOOM_MOUSE_GAP = 30;
+        ImageLabel *label = pluginImageLabelPtr_;
+        QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+        if (pluginPtr.isNull() || !label -> isHovering() || scaleFactor <= 0.0f || pixmapShown.isNull())
+        {
+            return;
+        }
+        QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(label -> alignment()),
+                pixmapShown.size(), label -> contentsRect());
+        QPointF mouse = label -> getHoverPos() - shownRect.topLeft();
+        cv::Mat pixels;
+        QPoint cameraPos;
+        QSize videoSize;
+        if (!pluginPtr -> getPreviewZoom(mouse / scaleFactor, ZOOM_SIZE / ZOOM_MAGNIFICATION, pixels, cameraPos, videoSize)
+                || pixels.empty() || pixels.type() != CV_8UC1)
+        {
+            return;
+        }
+        QSize video(qRound(videoSize.width()*scaleFactor), qRound(videoSize.height()*scaleFactor));
+        int size = pixels.cols * ZOOM_MAGNIFICATION;
+        if (size > qMin(video.width(), video.height()))
+        {
+            return;
+        }
+        QImage gray(pixels.data, pixels.cols, pixels.rows, (int)pixels.step, QImage::Format_Grayscale8);
+        QImage zoom = gray.scaled(size, size, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_RGB888);
+        {
+            QPainter painter(&zoom);
+            const int c = size/2;
+            const int arm = 6, gap = 2;
+            painter.setPen(QColor(0,255,0));
+            painter.drawLine(c - gap - arm, c, c - gap, c);
+            painter.drawLine(c + gap, c, c + gap + arm, c);
+            painter.drawLine(c, c - gap - arm, c, c - gap);
+            painter.drawLine(c, c + gap, c, c + gap + arm);
+            painter.setPen(QColor(255,255,0));
+            painter.drawRect(0, 0, size - 1, size - 1);
+            painter.drawText(4, size - 6, QString("(%1, %2)").arg(cameraPos.x()).arg(cameraPos.y()));
+        }
+        // centre on the line to the centre of the video; from the centre of the square to
+        // its edge along that line is size/2 straight across, up to size/sqrt(2) diagonally
+        double dx = video.width()/2.0 - mouse.x();
+        double dy = video.height()/2.0 - mouse.y();
+        double length = std::hypot(dx, dy);
+        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
+        double toEdge = size/2.0/qMax(std::abs(dx), std::abs(dy))*length;
+        double distance = toEdge + ZOOM_MOUSE_GAP;
+        int x = qRound(mouse.x() + dx/length*distance - size/2.0);
+        int y = qRound(mouse.y() + dy/length*distance - size/2.0);
+        x = qMax(0, qMin(video.width() - size, x));
+        y = qMax(0, qMin(video.height() - size, y));
+        QPainter painter(&pixmapShown);
+        painter.drawImage(x, y, zoom);
     }
 
 
     void CameraWindow::pluginHoverChanged()
     {
-        QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
-        if (pluginPtr.isNull())
+        // redraw with the zoom (see drawPluginZoom); while capturing every frame does
+        if (!capturing_ && tabWidgetPtr_ -> currentWidget() == pluginPreviewTabPtr_)
         {
-            return;
+            updateImageLabel(pluginImageLabelPtr_, pluginPixmapOriginal_, true, false, false, false);
         }
-        ImageLabel *label = pluginImageLabelPtr_;
-        const QPixmap shown = label -> pixmap(Qt::ReturnByValue);
-        float scale = label -> getScaleFactor();
-        bool hovering = label -> isHovering() && !shown.isNull() && scale > 0.0f;
-        QPointF imagePos;
-        if (hovering)
-        {
-            // the plugin preview is not flipped or rotated, only scaled into the label
-            QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(label -> alignment()),
-                    shown.size(), label -> contentsRect());
-            QPointF pos = label -> getHoverPos() - shownRect.topLeft();
-            hovering = pos.x() >= 0 && pos.y() >= 0 && pos.x() < shown.width() && pos.y() < shown.height();
-            imagePos = pos / scale;
-        }
-        pluginPtr -> setPreviewHover(hovering, imagePos, scale);
     }
 
 

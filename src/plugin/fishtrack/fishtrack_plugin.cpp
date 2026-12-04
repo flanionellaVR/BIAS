@@ -458,86 +458,50 @@ namespace bias
         releaseLock();
     }
 
-    // Image for the "Plugin Preview" tab. The frame is reduced before anything is
-    // drawn, the GUI thread never handles a full size image.
     // Top left corner of a zoom of size x size in an image of width x height: its centre on
-    // the line from the mouse (mx, my) to the centre of the image, size / 2 + offset from
-    // the mouse; kept inside the image
+    // the line from the mouse (mx, my) to the centre of the image, so far from the mouse
+    // that the mouse is offset pixels outside of the zoom along that line; kept inside the image
     static cv::Point zoomCornerTowardsCentre(double mx, double my, int width, int height, int size, int offset)
     {
         double dx = width / 2.0 - mx, dy = height / 2.0 - my;
         double length = std::hypot(dx, dy);
         if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
-        double distance = size / 2.0 + offset;
+        // from the centre of the square to its edge along the line: size / 2 straight
+        // across, up to size / sqrt(2) along a diagonal
+        double toEdge = size / 2.0 / std::max(std::abs(dx), std::abs(dy)) * length;
+        double distance = toEdge + offset;
         int x = cvRound(mx + dx / length * distance - size / 2.0);
         int y = cvRound(my + dy / length * distance - size / 2.0);
         return cv::Point(std::max(0, std::min(width - size, x)), std::max(0, std::min(height - size, y)));
     }
 
-    void FishTrackPlugin::setPreviewHover(bool hovering, QPointF imagePos, double displayScale)
+    // The camera pixels around imagePos (pixels of the image from getCurrentImage), size x
+    // size, black beyond the frame; false over the side panel or without a frame.
+    // cameraPos: the pixel at the centre, in the whole camera image. videoSize: the part
+    // of the preview image that is the video.
+    bool FishTrackPlugin::getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize)
     {
         acquireLock();
-        if (hovering || previewHovering_) {
-            lastFramePreviewed_ = -1; // draw the preview again, also without a new frame
+        bool ok = !previewFrame_.empty() && previewScale_ > 0.0 && previewFrame_.type() == CV_8UC1
+            && imagePos.x() >= 0.0 && imagePos.y() >= 0.0
+            && imagePos.x() < previewVideoSize_.width && imagePos.y() < previewVideoSize_.height;
+        if (ok) {
+            int cx = (int)(imagePos.x() / previewScale_), cy = (int)(imagePos.y() / previewScale_);
+            cv::Rect wanted(cx - size / 2, cy - size / 2, size, size);
+            cv::Rect inside = wanted & cv::Rect(0, 0, previewFrame_.cols, previewFrame_.rows);
+            pixels = cv::Mat(size, size, CV_8UC1, cv::Scalar(0));
+            if (!inside.empty()) {
+                previewFrame_(inside).copyTo(pixels(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
+            }
+            cameraPos = QPoint(cx + previewFrameOffset_.x, cy + previewFrameOffset_.y);
+            videoSize = QSize(previewVideoSize_.width, previewVideoSize_.height);
         }
-        previewHovering_ = hovering;
-        previewHoverPos_ = imagePos;
-        previewDisplayScale_ = displayScale > 0.0 ? displayScale : 1.0;
         releaseLock();
+        return ok;
     }
 
-    // While the mouse is over the video of the preview: the camera pixels around it,
-    // one per screen pixel, next to the mouse on the side towards the centre of the
-    // image, with a small crosshair and the pixel position in the whole camera image.
-    // scale: preview pixels per pixel of currentImage_. lock is held by the caller.
-    void FishTrackPlugin::drawPreviewZoom(cv::Mat& preview, double scale)
-    {
-        const int ZOOM_SCREEN_SIZE = 240; // screen pixels, = camera pixels shown
-        const int OFFSET_SCREEN = 16;
-        if (!previewHovering_ || currentImage_.empty() || scale <= 0.0) {
-            return;
-        }
-        double mx = previewHoverPos_.x(), my = previewHoverPos_.y();
-        if (mx < 0.0 || my < 0.0 || mx >= preview.cols || my >= preview.rows) {
-            return; // over the side panel
-        }
-        // on screen ZOOM_SCREEN_SIZE pixels: that many preview pixels divided by the display scale
-        int zoomSize = std::min(cvRound(ZOOM_SCREEN_SIZE / previewDisplayScale_), std::min(preview.cols, preview.rows) / 2);
-        int cameraSize = std::max(1, cvRound(zoomSize * previewDisplayScale_)); // camera pixels shown
-        if (zoomSize < 16) {
-            return;
-        }
-        int cx = (int)(mx / scale), cy = (int)(my / scale);
-        cv::Rect wanted(cx - cameraSize / 2, cy - cameraSize / 2, cameraSize, cameraSize);
-        cv::Rect inside = wanted & cv::Rect(0, 0, currentImage_.cols, currentImage_.rows);
-        cv::Mat pixels(cameraSize, cameraSize, CV_8UC1, cv::Scalar(0));
-        if (!inside.empty() && currentImage_.type() == CV_8UC1) {
-            currentImage_(inside).copyTo(pixels(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
-        }
-        cv::Mat zoom, zoomBgr;
-        cv::resize(pixels, zoom, cv::Size(zoomSize, zoomSize), 0, 0, cv::INTER_NEAREST);
-        cv::cvtColor(zoom, zoomBgr, cv::COLOR_GRAY2BGR);
-        const int c = zoomSize / 2;
-        const int arm = std::max(2, cvRound(6 / previewDisplayScale_)), gap = std::max(1, cvRound(2 / previewDisplayScale_));
-        const int thick = std::max(1, cvRound(1 / previewDisplayScale_));
-        const cv::Scalar green(0, 255, 0);
-        cv::line(zoomBgr, cv::Point(c - gap - arm, c), cv::Point(c - gap, c), green, thick);
-        cv::line(zoomBgr, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), green, thick);
-        cv::line(zoomBgr, cv::Point(c, c - gap - arm), cv::Point(c, c - gap), green, thick);
-        cv::line(zoomBgr, cv::Point(c, c + gap), cv::Point(c, c + gap + arm), green, thick);
-        cv::rectangle(zoomBgr, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(0, 255, 255), thick);
-        QString text = QString("(%1, %2)").arg(cx + currentImageOffset_.x).arg(cy + currentImageOffset_.y);
-        double fontScale = 0.4 / previewDisplayScale_;
-        cv::putText(zoomBgr, text.toStdString(), cv::Point(cvRound(4 / previewDisplayScale_), zoomSize - cvRound(6 / previewDisplayScale_)),
-                cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(0, 255, 255), thick, cv::LINE_AA);
-        const int offset = cvRound(OFFSET_SCREEN / previewDisplayScale_);
-        cv::Point corner = zoomCornerTowardsCentre(mx, my, preview.cols, preview.rows, zoomSize, offset);
-        int x = corner.x, y = corner.y;
-        x = std::max(0, std::min(preview.cols - zoomSize, x));
-        y = std::max(0, std::min(preview.rows - zoomSize, y));
-        zoomBgr.copyTo(preview(cv::Rect(x, y, zoomSize, zoomSize)));
-    }
-
+    // Image for the "Plugin Preview" tab. The frame is reduced before anything is
+    // drawn, the GUI thread never handles a full size image.
     cv::Mat FishTrackPlugin::getCurrentImage()
     {
         if (!tryLock(PREVIEW_LOCK_TRY_MS)) {
@@ -680,7 +644,11 @@ namespace bias
                         .arg(cameraCrop_.x).arg(cameraCrop_.y);
             }
         }
-        drawPreviewZoom(preview, scale);
+        // for getPreviewZoom: the frame of this preview and where its video is
+        previewFrame_ = currentImage_;
+        previewFrameOffset_ = currentImageOffset_;
+        previewScale_ = scale;
+        previewVideoSize_ = preview.size();
         preview = addSidePanel(preview, lines);
 
         lastFramePreviewed_ = (long long)frameCount_;
@@ -1773,7 +1741,7 @@ namespace bias
             cv::line(zoomRgb, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), cv::Scalar(0, 255, 0), 1);
             cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
             QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
-            const int offset = 16;
+            const int offset = 30; // the mouse stays at least this far outside of the zoom
             double shownScale = (double)scaled.width() / bgImage.cols;
             cv::Point corner = zoomCornerTowardsCentre(zoomImagePos_.x() * shownScale, zoomImagePos_.y() * shownScale,
                     scaled.width(), scaled.height(), zoomSize, offset);

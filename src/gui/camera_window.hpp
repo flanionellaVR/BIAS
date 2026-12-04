@@ -165,7 +165,7 @@ namespace bias
 
         private slots:
 
-            // The mouse moved over the plugin preview: the plugin is told where (setPreviewHover)
+            // The mouse moved over the plugin preview: redraw it with the zoom (drawPluginZoom)
             void pluginHoverChanged();
 
             // Start timer on first frame
@@ -396,6 +396,7 @@ namespace bias
                     bool addRoiBoundary=true,
                     bool addAlignmentObjs=true
                     );
+            void drawPluginZoom(QPixmap &pixmapShown, float scaleFactor);
             void updateAllImageLabels();
 
             void resizeImageLabel(
