@@ -369,3 +369,7 @@ Notes:
 
 This now runs automatically as a CMake post-build step for `test_gui` (see `WINDEPLOYQT_EXECUTABLE` in the top-level `CMakeLists.txt`), copying the matching Qt DLLs next to the exe so it can't pick up an incompatible Qt bundled with another SDK (e.g. Spinnaker's Qt 5.7) via `PATH`.
 To run it manually instead, e.g. for deployment to a machine without Qt installed: `<qt5>\msvc2019_64\bin\windeployqt.exe --no-translations path\to\test_gui.exe`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to file an issue and get a change merged into `trackfly`. Reviews are risk-based: the reviewer decides how deep to look, and the author owns the change.
