@@ -18,6 +18,8 @@ namespace bias
     const VideoWriterParams_avi VideoWriter_avi::DEFAULT_PARAMS = 
         VideoWriterParams_avi();
 
+    const int VideoWriter_avi::MJPG_QUALITY = 90;
+
     QMutex *VideoWriter_avi::videoWriterMutexPtr_ = new QMutex();
 
 
@@ -43,6 +45,10 @@ namespace bias
 
     VideoWriter_avi::~VideoWriter_avi() 
     {
+        if (mjpegWriter_)
+        {
+            mjpegWriter_->close();
+        }
         videoWriterMutexPtr_ -> lock();
         bool isOpened = videoWriter_.isOpened();
         if (isOpened)
@@ -63,7 +69,18 @@ namespace bias
         if (frameCount_%frameSkip_==0)
         {
             //std::cout << "add frame: " << frameCount_ << std::endl;
-            videoWriter_ << stampedImg.image;
+            if (mjpegWriter_)
+            {
+                mjpegWriter_->write(stampedImg.image);
+                if (mjpegWriter_->failed())
+                {
+                    throw RuntimeError(ERROR_VIDEO_WRITER_ADD_FRAME, "avi writer unable to write frame");
+                }
+            }
+            else
+            {
+                videoWriter_ << stampedImg.image;
+            }
         }
         frameCount_++;
     }
@@ -92,6 +109,22 @@ namespace bias
         else
         {
             isColorImage = false;
+        }
+
+        // MJPG: compress on several threads and write the .avi file directly, because
+        // cv::VideoWriter compresses on one thread (about 17 fps at 4504x4504)
+        if (fourcc_ == cv::VideoWriter::fourcc('M','J','P','G'))
+        {
+            mjpegWriter_.reset(new AviMjpegWriter());
+            if (!mjpegWriter_->open(incrFileName, size_.width, size_.height, fps_, MJPG_QUALITY))
+            {
+                mjpegWriter_.reset();
+                isFirst_ = false;
+                std::string errorMsg("video writer unable to open file:\n\n");
+                errorMsg += incrFileName;
+                throw RuntimeError(ERROR_VIDEO_WRITER_INITIALIZE, errorMsg);
+            }
+            return;
         }
 
         bool openOK= true;
