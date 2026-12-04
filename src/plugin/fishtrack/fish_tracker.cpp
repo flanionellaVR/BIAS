@@ -863,7 +863,7 @@ namespace bias
                 }
             }
             else {
-                ok = fitBlob(labels, box, label, blobs[k].first, scale, offset, candidate);
+                ok = fitBlob(labels, box, label, cells[label], scale, offset, candidate); // the area in cells, not the priority
             }
             if (!ok) {
                 continue;
