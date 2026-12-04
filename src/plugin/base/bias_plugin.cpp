@@ -174,6 +174,28 @@ namespace bias
         return logFileFullPath;
     }
 
+    QRect BiasPlugin::getCameraCropRequest()
+    {
+        return QRect();
+    }
+
+    void BiasPlugin::setCameraCrop(QRect crop)
+    {
+    }
+
+    void BiasPlugin::setCameraImageArea(QRect area, QSize sensorSize)
+    {
+    }
+
+    bool BiasPlugin::getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize)
+    {
+        return false;
+    }
+
+    void BiasPlugin::showStillImage(const cv::Mat& image)
+    {
+    }
+
     // Protected methods
     // ------------------------------------------------------------------------
 

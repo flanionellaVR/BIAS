@@ -17,6 +17,8 @@
 #include "auto_naming_options.hpp"
 #include "rtn_status.hpp"
 #include "bias_plugin.hpp"
+#include "format7.hpp"
+#include "property.hpp"
 
 
 // External lib forward declarations
@@ -163,6 +165,11 @@ namespace bias
 
         private slots:
 
+            // The mouse moved over the plugin preview: redraw it with the zoom (drawPluginZoom)
+            void pluginHoverChanged();
+            // The mouse wheel over the plugin preview: zoom in or out
+            void pluginWheelTurned(int steps);
+
             // Start timer on first frame
             void startCaptureDurationTimer();
            
@@ -233,6 +240,7 @@ namespace bias
 
             bool connected_;
             bool capturing_;
+            int pluginZoomMagnification_ = 1; // screen pixels per camera pixel in the plugin preview zoom, 1 to 16
             bool haveImagePixmap_;
             bool logging_;
             bool flipVert_;
@@ -291,6 +299,14 @@ namespace bias
             QMap<QString, QPointer<QAction>> pluginActionMap_;
 
             std::shared_ptr<Lockable<Camera>> cameraPtr_;
+
+            // camera crop requested by the plugin, for the current capture
+            bool pluginCropActive_ = false;
+            bool pluginCropFrameRateChanged_ = false;
+            Format7Settings pluginCropOrigSettings_;
+            Property pluginCropOrigFrameRate_;
+            void applyPluginCameraCrop(QPointer<BiasPlugin> pluginPtr);
+            void restorePluginCameraCrop();
             std::shared_ptr<LockableQueue<StampedImage>> newImageQueuePtr_;
             std::shared_ptr<LockableQueue<StampedImage>> logImageQueuePtr_;
             std::shared_ptr<LockableQueue<StampedImage>> pluginImageQueuePtr_;
@@ -383,6 +399,7 @@ namespace bias
                     bool addRoiBoundary=true,
                     bool addAlignmentObjs=true
                     );
+            void drawPluginZoom(QPixmap &pixmapShown, float scaleFactor);
             void updateAllImageLabels();
 
             void resizeImageLabel(

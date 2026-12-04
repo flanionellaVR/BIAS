@@ -1,0 +1,2275 @@
+#include "fishtrack_plugin.hpp"
+#include "camera_window.hpp"
+#include <opencv2/imgproc/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <QCheckBox>
+#include <QLineF>
+#include <QPainter>
+#include <QComboBox>
+#include <QDateTime>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QApplication>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <opencv2/videoio.hpp>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <cmath>
+#include <cstdio>
+
+namespace bias
+{
+    const QString FishTrackPlugin::PLUGIN_NAME = QString("FishTrack");
+    const QString FishTrackPlugin::PLUGIN_DISPLAY_NAME = QString("Fish Track");
+    const QString FishTrackPlugin::LOG_FILE_EXTENSION = QString("json");
+    const QString FishTrackPlugin::LOG_FILE_POSTFIX = QString("fishtrack");
+
+    // Frames kept for the background image. When this many are collected, every
+    // second one is dropped and the interval between frames is doubled, so memory
+    // stays bounded for a capture of any length.
+    const int FishTrackPlugin::MAX_BG_FRAMES = 31;
+    const double FishTrackPlugin::MOTION_PLOT_SECONDS = 300.0;
+
+    static const int PREVIEW_LOCK_TRY_MS = 1;
+    static const int STATS_TIMER_MS = 500;
+
+    // Outline of the ROI in an image which is the full image times scale
+    static void drawRoi(cv::Mat& image, const FishTrackParams& params, double scale, const cv::Scalar& color, int thickness)
+    {
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            cv::circle(image, cv::Point(cvRound(params.roiCenterX * scale), cvRound(params.roiCenterY * scale)),
+                    std::max(0, cvRound(params.roiRadius * scale)), color, thickness, cv::LINE_AA);
+        }
+        else if (params.roiType == FISH_ROI_RECTANGLE) {
+            cv::rectangle(image, cv::Point(cvRound(params.roiLeft * scale), cvRound(params.roiTop * scale)),
+                    cv::Point(cvRound((params.roiLeft + params.roiWidth) * scale), cvRound((params.roiTop + params.roiHeight) * scale)),
+                    color, thickness, cv::LINE_AA);
+        }
+    }
+
+    // The ROI in the coordinates of a part of the image which starts at offset
+    static FishTrackParams shiftRoi(FishTrackParams params, cv::Point offset)
+    {
+        params.roiCenterX -= offset.x;
+        params.roiCenterY -= offset.y;
+        params.roiLeft -= offset.x;
+        params.roiTop -= offset.y;
+        params.tankLeft -= offset.x;
+        params.tankTop -= offset.y;
+        return params;
+    }
+
+    // Writes background images to one video file (Motion JPEG in an AVI container,
+    // one image per second of video) on a thread of its own: compressing an image
+    // of the camera takes longer than the time between two frames.
+    class BgVideoWriter
+    {
+        public:
+
+            BgVideoWriter(const std::string& path, cv::Size size) : path_(path), size_(size), done_(false), nWritten_(0)
+            {
+                thread_ = std::thread([this]() { run(); });
+            }
+
+            ~BgVideoWriter()
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    done_ = true;
+                }
+                condition_.notify_one();
+                thread_.join();
+            }
+
+            // image must not be changed afterwards (pass a copy)
+            void push(const cv::Mat& image)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    queue_.push_back(image);
+                }
+                condition_.notify_one();
+            }
+
+            int getNumWritten()
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return nWritten_;
+            }
+
+        private:
+
+            void run()
+            {
+                cv::VideoWriter writer;
+                bool failed = false;
+                while (true) {
+                    cv::Mat image;
+                    {
+                        std::unique_lock<std::mutex> lock(mutex_);
+                        condition_.wait(lock, [this]() { return done_ || !queue_.empty(); });
+                        if (queue_.empty()) {
+                            break; // done
+                        }
+                        image = queue_.front();
+                        queue_.pop_front();
+                    }
+                    if (failed) {
+                        continue;
+                    }
+                    try {
+                        if (!writer.isOpened()) {
+                            writer.open(path_, cv::CAP_OPENCV_MJPEG, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 1.0, size_, true);
+                            if (!writer.isOpened()) {
+                                fprintf(stderr, "FishTrack: could not open background video %s\n", path_.c_str());
+                                failed = true;
+                                continue;
+                            }
+                            writer.set(cv::VIDEOWRITER_PROP_QUALITY, 95);
+                        }
+                        // OpenCV's MJPEG encoder fails on large greyscale frames
+                        // (assertion in put_bits) and writes them correctly as colour
+                        cv::Mat colorImage;
+                        cv::cvtColor(image, colorImage, cv::COLOR_GRAY2BGR);
+                        writer.write(colorImage);
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        nWritten_++;
+                    }
+                    catch (const cv::Exception& e) {
+                        fprintf(stderr, "FishTrack: error writing background video: %s\n", e.what());
+                        failed = true;
+                    }
+                }
+            }
+
+            std::string path_;
+            cv::Size size_;
+            std::thread thread_;
+            std::mutex mutex_;
+            std::condition_variable condition_;
+            std::deque<cv::Mat> queue_;
+            bool done_;
+            int nWritten_;
+    };
+
+    QString fishTrackResultToJson(const FishTrackResult& result)
+    {
+        const FishEllipse& ell = result.ellipse;
+        QString json = QString("{");
+        json += QString("\"frame\": %1,").arg(result.frame);
+        json += QString("\"timestamp\": %1,").arg(result.trackedTime);
+        json += QString("\"capture_time\": %1,").arg(result.captureTime, 0, 'f', 6);
+        json += QString("\"found\": %1,").arg(ell.found ? "true" : "false");
+        // with an origin: from it, x to the right, y up, so theta turns the other way
+        double x = result.haveOrigin ? ell.x - result.originX : ell.x;
+        double y = result.haveOrigin ? result.originY - ell.y : ell.y;
+        double theta = result.haveOrigin ? -ell.theta : ell.theta;
+        // not found: null (JSON's NA), as 0 is a valid position with an origin
+        auto number = [&](double value, int decimals) {
+            return ell.found ? QString::number(value, 'f', decimals) : QString("null");
+        };
+        json += QString("\"x\": %1,").arg(number(x, 3));
+        json += QString("\"y\": %1,").arg(number(y, 3));
+        json += QString("\"a\": %1,").arg(number(ell.a, 3));
+        json += QString("\"b\": %1,").arg(number(ell.b, 3));
+        json += QString("\"theta\": %1,").arg(number(theta, 5));
+        json += QString("\"area\": %1,").arg(number(ell.area, 0));
+        json += QString("\"likelihood_fish\": %1,").arg(ell.likelihoodFish, 0, 'f', 4);
+        json += QString("\"likelihood_mask\": %1,").arg(ell.likelihoodMask, 0, 'f', 4);
+        json += QString("\"likelihood\": %1,").arg(ell.likelihood, 0, 'f', 4);
+        json += QString("\"mask_frames\": %1,").arg(ell.maskFrames);
+        json += QString("\"proc_ms\": %1").arg(result.procMs, 0, 'f', 3);
+        json += QString("}");
+        return json;
+    }
+
+    // Public
+    // ------------------------------------------------------------------------
+
+    FishTrackPlugin::FishTrackPlugin(QWidget *parent) : BiasPlugin(parent)
+    {
+        active_ = false;
+        loggingEnabled_ = false;
+        fileVersionNumber_ = 0;
+        timeStamp_ = 0.0;
+        frameCount_ = 0;
+        bgSkip_ = 1;
+        lastBgFrame_ = 0;
+        haveFrame_ = false;
+        warnedNotReady_ = false;
+        firstLogEntry_ = true;
+        lastFramePreviewed_ = -1;
+        nextBgVideoTime_ = 0.0;
+        trackDequePtr_ = std::make_shared<LockableDeque<FishTrackResult>>();
+        setRequireTimer(false);
+        setupUi();
+        updateUiFromConfig();
+    }
+
+    // Start of a capture
+    void FishTrackPlugin::reset()
+    {
+        acquireLock();
+        stats_ = FishTrackStats();
+        recent_.clear();
+        std::fill(msHistogram_.begin(), msHistogram_.end(), 0);
+        std::fill(areaHistogram_.begin(), areaHistogram_.end(), 0);
+        maxArea_ = 0.0;
+        std::fill(speedHistogram_.begin(), speedHistogram_.end(), 0);
+        maxSpeed_ = 0.0;
+        speed_ = -1.0;
+        havePrevFish_ = false;
+        motion_.clear();
+        result_ = FishTrackResult();
+        haveFrame_ = false;
+        warnedNotReady_ = false;
+        bgFrames_.clear();
+        bgSkip_ = std::max(1, config_.nFramesSkipBgEst);
+        lastBgFrame_ = 0;
+        tracker_.reset();
+        FishTrackConfig config = config_;
+        releaseLock();
+        lastFramePreviewed_ = -1;
+
+        trackDequePtr_->acquireLock();
+        trackDequePtr_->clear();
+        trackDequePtr_->releaseLock();
+
+        // read the background image if it was not there when the configuration was set
+        applyConfig(config);
+        if (!config.computeBgMode && !tracker_.isReady()) {
+            fprintf(stderr, "FishTrack: no background image, the fish can not be tracked. "
+                    "Set a background image file or compute one (mode \"Compute Background Image\").\n");
+        }
+        openTrackFile();
+
+        // the background as it follows the scene, as a video next to the background image
+        bgVideoWriter_.reset();
+        nextBgVideoTime_ = 0.0;
+        if (!config.computeBgMode && tracker_.isReady() && config.track.bgFadeTime > 0.0
+                && config.bgVideoInterval > 0.0 && !config.bgImageFilePath.isEmpty()) {
+            QFileInfo bgInfo(config.bgImageFilePath);
+            QString videoPath = bgInfo.absolutePath() + "/" + bgInfo.completeBaseName() + "_updates_"
+                + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".avi";
+            bgVideoWriter_ = std::make_shared<BgVideoWriter>(videoPath.toStdString(), tracker_.getImageSize());
+            printf("FishTrack: writing the background every %.0f s to %s\n", config.bgVideoInterval, videoPath.toStdString().c_str());
+            fflush(stdout);
+        }
+    }
+
+    // End of a capture, called when the plugin thread has finished
+    void FishTrackPlugin::stop()
+    {
+        closeTrackFile();
+        if (bgVideoWriter_) {
+            // the background at the end of the capture; waits until the file is written
+            bgVideoWriter_->push(tracker_.getBackground().clone());
+            bgVideoWriter_.reset();
+        }
+        FishTrackStats stats = getStats();
+        if (stats.framesReceived > 0) {
+            printf("FishTrack: %lu frames received, %lu tracked, %lu skipped, fish found in %lu, "
+                    "%.2f ms per frame on average, %.2f ms at most\n",
+                    stats.framesReceived, stats.framesProcessed, stats.framesSkipped, stats.framesFound,
+                    stats.framesProcessed > 0 ? stats.sumMs / stats.framesProcessed : 0.0, stats.maxMs);
+            fflush(stdout);
+        }
+        if (config_.computeBgMode) {
+            finishComputeBgMode();
+        }
+        // the camera sends the whole image again
+        acquireLock();
+        if (cameraCrop_ != wholeCameraImage()) {
+            cameraCrop_ = wholeCameraImage();
+            setTrackerBackground();
+        }
+        releaseLock();
+    }
+
+    // Bounding box of the ROI with a margin, in pixels of the background image.
+    // Empty if the camera is not to be cropped. lock is held by the caller.
+    cv::Rect FishTrackPlugin::cropRectFor(const FishTrackConfig& config) const
+    {
+        const FishTrackParams& params = config.track;
+        if (!config.cropCamera || config.computeBgMode || bgImage_.empty()) {
+            return cv::Rect();
+        }
+        double x0, y0, x1, y1;
+        if (params.roiType == FISH_ROI_CIRCLE && params.roiRadius > 0.0) {
+            x0 = params.roiCenterX - params.roiRadius;
+            y0 = params.roiCenterY - params.roiRadius;
+            x1 = params.roiCenterX + params.roiRadius;
+            y1 = params.roiCenterY + params.roiRadius;
+        }
+        else if (params.roiType == FISH_ROI_RECTANGLE && params.roiWidth > 0.0 && params.roiHeight > 0.0) {
+            x0 = params.roiLeft;
+            y0 = params.roiTop;
+            x1 = params.roiLeft + params.roiWidth;
+            y1 = params.roiTop + params.roiHeight;
+        }
+        else {
+            return cv::Rect();
+        }
+        // room for the wave tolerance and the reduced image at the border of the ROI
+        double margin = params.shiftTolerance + 2.0 * params.downsampleFactor;
+        cv::Rect rect(cvFloor(x0 - margin), cvFloor(y0 - margin), cvCeil(x1 - x0 + 2 * margin), cvCeil(y1 - y0 + 2 * margin));
+        return rect & cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+    }
+
+    // Where the camera image starts in the background image: at its place on the
+    // sensor if the background shows the whole sensor and the camera only part of it
+    cv::Point FishTrackPlugin::cameraImageOrigin() const
+    {
+        if (!bgImage_.empty() && !cameraImageArea_.empty() && bgImage_.size() == sensorSize_
+                && cameraImageArea_.size() != sensorSize_) {
+            return cameraImageArea_.tl();
+        }
+        return cv::Point(0, 0);
+    }
+
+    // The part of the background the uncropped camera image shows; empty: all of it
+    cv::Rect FishTrackPlugin::wholeCameraImage() const
+    {
+        cv::Point origin = cameraImageOrigin();
+        if (origin == cv::Point(0, 0)) {
+            return cv::Rect();
+        }
+        return cv::Rect(origin, cameraImageArea_.size()) & cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+    }
+
+    void FishTrackPlugin::setCameraImageArea(QRect area, QSize sensorSize)
+    {
+        acquireLock();
+        cameraImageArea_ = cv::Rect(area.x(), area.y(), area.width(), area.height());
+        sensorSize_ = cv::Size(sensorSize.width(), sensorSize.height());
+        cv::Point origin = cameraImageOrigin();
+        releaseLock();
+        if (origin != cv::Point(0, 0)) {
+            printf("FishTrack: the background image shows the whole sensor, the camera image starts at (%d, %d) in it\n",
+                    origin.x, origin.y);
+            fflush(stdout);
+        }
+    }
+
+    // In pixels of the camera image as it is now
+    QRect FishTrackPlugin::getCameraCropRequest()
+    {
+        acquireLock();
+        cv::Rect rect = cropRectFor(config_);
+        cv::Point origin = cameraImageOrigin();
+        releaseLock();
+        if (rect.empty()) {
+            return QRect();
+        }
+        return QRect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+    }
+
+    // Called by the camera window before reset() at the start of a capture
+    void FishTrackPlugin::setCameraCrop(QRect crop)
+    {
+        acquireLock();
+        cv::Point origin = cameraImageOrigin();
+        if (crop.isEmpty()) {
+            cameraCrop_ = wholeCameraImage();
+        }
+        else {
+            cameraCrop_ = cv::Rect(crop.x() + origin.x, crop.y() + origin.y, crop.width(), crop.height());
+        }
+        if (!bgImage_.empty()) {
+            cameraCrop_ &= cv::Rect(0, 0, bgImage_.cols, bgImage_.rows);
+        }
+        setTrackerBackground();
+        releaseLock();
+        if (!cameraCrop_.empty()) {
+            printf("FishTrack: camera cropped to %d x %d at (%d, %d), tracking that part of the background\n",
+                    cameraCrop_.width, cameraCrop_.height, cameraCrop_.x, cameraCrop_.y);
+            fflush(stdout);
+        }
+    }
+
+    void FishTrackPlugin::showStillImage(const cv::Mat& image)
+    {
+        if (image.empty()) {
+            return;
+        }
+        cv::Mat gray;
+        if (image.channels() == 3) cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+        else gray = image;
+        acquireLock();
+        currentImage_ = gray;
+        currentImageOffset_ = cameraImageOrigin();
+        showingStill_ = true;
+        haveFrame_ = true;
+        frameCount_ = frameCount_ + 1; // a new image for the preview
+        releaseLock();
+        lastFramePreviewed_ = -1;
+    }
+
+    // The background of the frames the camera sends. lock is held by the caller.
+    void FishTrackPlugin::setTrackerBackground()
+    {
+        if (bgImage_.empty()) {
+            return;
+        }
+        if (cameraCrop_.empty()) {
+            tracker_.setBackground(bgImage_, config_.track);
+        }
+        else {
+            tracker_.setBackground(bgImage_(cameraCrop_).clone(), shiftRoi(config_.track, cameraCrop_.tl()));
+        }
+    }
+
+    void FishTrackPlugin::processFrames(QList<StampedImage> frameList)
+    {
+        if (frameList.isEmpty()) {
+            return;
+        }
+        acquireLock();
+        // Only the newest frame is used: the position of the fish is wanted for now,
+        // not for every frame, if tracking ever falls behind the camera.
+        stats_.framesReceived += frameList.size();
+        stats_.framesSkipped += frameList.size() - 1;
+        batchReceived_ = frameList.size();
+        StampedImage latestFrame = frameList.back();
+        frameList.clear();
+        currentImage_ = latestFrame.image;
+        currentImageOffset_ = cameraCrop_.tl();
+        showingStill_ = false;
+        timeStamp_ = latestFrame.timeStamp;
+        frameCount_ = latestFrame.frameCount;
+        haveFrame_ = true;
+        if (config_.computeBgMode) {
+            collectBackgroundFrame(latestFrame);
+        }
+        else {
+            trackFrame(latestFrame);
+        }
+        releaseLock();
+    }
+
+    // Top left corner of a zoom of size x size in an image of width x height: its centre on
+    // the line from the mouse (mx, my) to the centre of the image, so far from the mouse
+    // that the mouse is offset pixels outside of the zoom along that line; kept inside the image
+    static cv::Point zoomCornerTowardsCentre(double mx, double my, int width, int height, int size, int offset)
+    {
+        double dx = width / 2.0 - mx, dy = height / 2.0 - my;
+        double length = std::hypot(dx, dy);
+        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
+        // from the centre of the square to its edge along the line: size / 2 straight
+        // across, up to size / sqrt(2) along a diagonal
+        double toEdge = size / 2.0 / std::max(std::abs(dx), std::abs(dy)) * length;
+        double distance = toEdge + offset;
+        int x = cvRound(mx + dx / length * distance - size / 2.0);
+        int y = cvRound(my + dy / length * distance - size / 2.0);
+        return cv::Point(std::max(0, std::min(width - size, x)), std::max(0, std::min(height - size, y)));
+    }
+
+    // The camera pixels around imagePos (pixels of the image from getCurrentImage), size x
+    // size, black beyond the frame; false over the side panel or without a frame.
+    // cameraPos: the pixel at the centre, in the whole camera image. videoSize: the part
+    // of the preview image that is the video.
+    bool FishTrackPlugin::getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize)
+    {
+        acquireLock();
+        bool ok = !previewFrame_.empty() && previewScale_ > 0.0 && previewFrame_.type() == CV_8UC1
+            && imagePos.x() >= 0.0 && imagePos.y() >= 0.0
+            && imagePos.x() < previewVideoSize_.width && imagePos.y() < previewVideoSize_.height;
+        if (ok) {
+            int cx = (int)(imagePos.x() / previewScale_), cy = (int)(imagePos.y() / previewScale_);
+            cv::Rect wanted(cx - size / 2, cy - size / 2, size, size);
+            cv::Rect inside = wanted & cv::Rect(0, 0, previewFrame_.cols, previewFrame_.rows);
+            pixels = cv::Mat(size, size, CV_8UC1, cv::Scalar(0));
+            if (!inside.empty()) {
+                previewFrame_(inside).copyTo(pixels(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
+            }
+            cameraPos = QPoint(cx + previewFrameOffset_.x, cy + previewFrameOffset_.y);
+            videoSize = QSize(previewVideoSize_.width, previewVideoSize_.height);
+        }
+        releaseLock();
+        return ok;
+    }
+
+    // Image for the "Plugin Preview" tab. The frame is reduced before anything is
+    // drawn, the GUI thread never handles a full size image.
+    cv::Mat FishTrackPlugin::getCurrentImage()
+    {
+        if (!tryLock(PREVIEW_LOCK_TRY_MS)) {
+            return lastImagePreviewed_;
+        }
+        if (!haveFrame_ || currentImage_.empty() || (long long)frameCount_ == lastFramePreviewed_) {
+            releaseLock();
+            return lastImagePreviewed_;
+        }
+        int maxSide = std::max(currentImage_.cols, currentImage_.rows);
+        int step = std::max(1, (maxSide + config_.previewMaxSize - 1) / config_.previewMaxSize);
+        cv::Size previewSize(std::max(1, currentImage_.cols / step), std::max(1, currentImage_.rows / step));
+        cv::Mat gray, preview;
+        cv::resize(currentImage_, gray, previewSize, 0, 0, cv::INTER_NEAREST);
+        cv::cvtColor(gray, preview, cv::COLOR_GRAY2BGR);
+        const double scale = 1.0 / step;
+
+        QString text;
+        if (config_.computeBgMode) {
+            text = QString("Background: %1 frames collected").arg(bgFrames_.size());
+        }
+        else {
+            // the foreground belongs to the frame tracked last: not to a still image
+            if (config_.showForeground && !tracker_.getMask().empty() && !showingStill_) {
+                cv::Mat mask;
+                cv::resize(tracker_.getMask(), mask, previewSize, 0, 0, cv::INTER_NEAREST);
+                preview.setTo(cv::Scalar(255, 128, 0), mask);
+            }
+            // the frame may be a crop of the camera image: draw in its coordinates
+            const FishTrackParams params = shiftRoi(config_.track, currentImageOffset_);
+            drawRoi(preview, params, scale, cv::Scalar(0, 255, 255), 1);
+            drawOrigin(preview, config_, scale, cv::Point2d(currentImageOffset_.x, currentImageOffset_.y));
+            FishEllipse ell = result_.ellipse;
+            ell.x -= currentImageOffset_.x;
+            ell.y -= currentImageOffset_.y;
+            ell.centerX -= currentImageOffset_.x;
+            ell.centerY -= currentImageOffset_.y;
+            if (ell.found) {
+                cv::Point centre(cvRound(ell.centerX * scale), cvRound(ell.centerY * scale));
+                cv::Size axes(std::max(1, cvRound(ell.a * scale)), std::max(1, cvRound(ell.b * scale)));
+                cv::ellipse(preview, centre, axes, ell.theta * 180.0 / CV_PI, 0, 360, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
+                // the tracked position: between the eyes
+                cv::Point head(cvRound(ell.x * scale), cvRound(ell.y * scale));
+                cv::drawMarker(preview, head, cv::Scalar(0, 255, 0), cv::MARKER_CROSS, 12, 2);
+            }
+            // the inside of the tank (tankLeft ...): beyond it a fish may be a reflection
+            if (params.tankWidth > 0.0 && params.tankHeight > 0.0) {
+                cv::rectangle(preview, cv::Point(cvRound(params.tankLeft * scale), cvRound(params.tankTop * scale)),
+                        cv::Point(cvRound((params.tankLeft + params.tankWidth) * scale), cvRound((params.tankTop + params.tankHeight) * scale)),
+                        cv::Scalar(255, 0, 255), 1);
+            }
+        }
+        // all texts go to the panel next to the image, none over it
+        QStringList lines;
+        if (config_.computeBgMode) {
+            lines << text;
+        }
+        else if (!tracker_.isReady()) {
+            lines << QString("No background image");
+        }
+        else {
+            // Sections: a heading, then rows "label\tvalue[\tshare]" drawn in columns
+            const FishEllipse& ell = result_.ellipse;
+            auto percent = [](unsigned long part, unsigned long all) {
+                return all > 0 ? QString("%1%").arg(100.0 * part / all, 0, 'f', 2) : QString("-");
+            };
+            // the value below which share q of the entries lie (bin index; -1: none yet)
+            auto quantile = [](const std::vector<unsigned long>& histogram, double q) {
+                unsigned long total = 0;
+                for (unsigned long n : histogram) total += n;
+                if (total == 0) return -1.0;
+                unsigned long target = (unsigned long)std::ceil(q * total), sum = 0;
+                for (size_t i = 0; i < histogram.size(); i++) {
+                    sum += histogram[i];
+                    if (sum >= std::max(1ul, target)) return (double)i;
+                }
+                return (double)(histogram.size() - 1);
+            };
+            auto areaText = [](double area) { return area >= 0.0 ? QString("%1 px").arg(area, 0, 'f', 0) : QString("-"); };
+            auto msText = [](double bin) { return bin >= 0.0 ? QString("%1 ms").arg(bin / 100.0, 0, 'f', 2) : QString("-"); };
+            lines << QString("FISH");
+            if (showingStill_) {
+                lines << QString("position\tstill image, not tracked");
+            }
+            else if (ell.found) {
+                if (result_.haveOrigin) {
+                    // from the origin, y up (as in the track file)
+                    lines << QString("position\t(%1, %2) from origin").arg(ell.x - result_.originX, 0, 'f', 0)
+                            .arg(result_.originY - ell.y, 0, 'f', 0);
+                    double degrees = std::fmod(-ell.theta * 180.0 / CV_PI + 360.0, 360.0);
+                    lines << QString("orientation\t%1 deg, counterclockwise").arg(degrees, 0, 'f', 0);
+                }
+                else {
+                    lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
+                    lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
+                }
+                lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
+            }
+            else {
+                lines << QString("position\tnot in this frame");
+            }
+            lines << QString("area now\t%1").arg(ell.found && !showingStill_ ? areaText(ell.area) : QString("-"));
+            lines << QString("area median\t%1").arg(areaText(quantile(areaHistogram_, 0.5)));
+            lines << QString("area 95th percentile\t%1").arg(areaText(quantile(areaHistogram_, 0.95)));
+            lines << QString("area max\t%1").arg(stats_.framesFound > 0 ? areaText(maxArea_) : QString("-"));
+            auto speedText = [](double v) { return v >= 0.0 ? QString("%1 px/s").arg(v, 0, 'f', 0) : QString("-"); };
+            double speedMedian = quantile(speedHistogram_, 0.5);
+            lines << QString("velocity now\t%1").arg(showingStill_ ? QString("-") : speedText(speed_));
+            lines << QString("velocity median\t%1").arg(speedText(speedMedian));
+            lines << QString("velocity 95th percentile\t%1").arg(speedText(quantile(speedHistogram_, 0.95)));
+            lines << QString("velocity max\t%1").arg(speedMedian >= 0.0 ? speedText(maxSpeed_) : QString("-"));
+            if (tracker_.getRelearnCount() > 0) {
+                lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
+            }
+            lines << QString("FRAMES");
+            {
+                long seconds = (long)std::max(0.0, timeStamp_);
+                lines << QString("time since start\t%1:%2:%3").arg(seconds / 3600)
+                        .arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'));
+            }
+            lines << QString("received\t%1").arg(stats_.framesReceived);
+            lines << QString("with the fish\t%1\t%2").arg(stats_.framesFound).arg(percent(stats_.framesFound, stats_.framesReceived));
+            for (double window : {10.0, 60.0}) {
+                unsigned long received = 0, found = 0;
+                for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= window; ++it) {
+                    received += it->received;
+                    if (it->found) found++;
+                }
+                lines << QString("  last %1 s\t%2 of %3\t%4").arg(window, 0, 'f', 0).arg(found).arg(received).arg(percent(found, received));
+            }
+            lines << QString("skipped\t%1\t%2").arg(stats_.framesSkipped).arg(percent(stats_.framesSkipped, stats_.framesReceived));
+            lines << QString("FRAME PROCESSING");
+            lines << QString("median\t%1").arg(msText(quantile(msHistogram_, 0.5)));
+            lines << QString("95th percentile\t%1").arg(msText(quantile(msHistogram_, 0.95)));
+            lines << QString("99th percentile\t%1").arg(msText(quantile(msHistogram_, 0.99)));
+            lines << QString("max\t%1").arg(stats_.framesProcessed > 1 ? QString("%1 ms").arg(stats_.maxMs, 0, 'f', 2) : QString("-"));
+            if (!cameraCrop_.empty()) {
+                lines << QString("SETUP");
+                lines << QString("camera crop\t%1 x %2 at (%3, %4)").arg(cameraCrop_.width).arg(cameraCrop_.height)
+                        .arg(cameraCrop_.x).arg(cameraCrop_.y);
+            }
+        }
+        // for getPreviewZoom: the frame of this preview and where its video is
+        previewFrame_ = currentImage_;
+        previewFrameOffset_ = currentImageOffset_;
+        previewScale_ = scale;
+        previewVideoSize_ = preview.size();
+        preview = addSidePanel(preview, lines);
+
+        lastFramePreviewed_ = (long long)frameCount_;
+        releaseLock();
+        lastImagePreviewed_ = preview;
+        return preview;
+    }
+
+    // The preview with a panel to its right, so that nothing covers the video: the fish
+    // mask (head to the right) and, next to it at the same size, the live fish cropped
+    // and turned the same way; below them the lines of text. lock is held by the caller.
+    // The speed of the fish over the last MOTION_PLOT_SECONDS, now at the right: per
+    // column of pixels the median (line) and the maximum (faint) of the frames in it.
+    // The scale goes to the 99th percentile of the speeds shown. lock is held by the caller.
+    void FishTrackPlugin::drawSpeedPlot(cv::Mat& panel, cv::Rect place)
+    {
+        // the y axis with its labels takes the left of place, the plot the rest
+        const int font = cv::FONT_HERSHEY_SIMPLEX;
+        const double axisFontScale = 0.35;
+        const cv::Scalar axisColour(200, 200, 200);
+        const int axisWidth = cv::getTextSize("00000", font, axisFontScale, 1, nullptr).width + 6;
+        const cv::Rect outer = place;
+        place = cv::Rect(outer.x + axisWidth, outer.y, std::max(1, outer.width - axisWidth), outer.height);
+        cv::rectangle(panel, outer, cv::Scalar(40, 40, 40), cv::FILLED);
+        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
+        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
+        if (motion_.empty()) {
+            return;
+        }
+        const double secondsPerColumn = MOTION_PLOT_SECONDS / std::max(1, place.width);
+        const long long nowBin = (long long)std::floor(motion_.back().time / secondsPerColumn);
+        std::vector<std::vector<float>> columns(place.width);
+        std::vector<float> all;
+        // smoothed: the mean over a sliding window of the last SMOOTH frames with a speed
+        const size_t SMOOTH = 10;
+        std::deque<float> window;
+        double windowSum = 0.0;
+        for (const MotionSample& m : motion_) {
+            if (m.speed < 0.0f) continue;
+            window.push_back(m.speed);
+            windowSum += m.speed;
+            if (window.size() > SMOOTH) {
+                windowSum -= window.front();
+                window.pop_front();
+            }
+            float smoothed = (float)(windowSum / window.size());
+            // Columns are fixed spans of time (not offsets from now), so a frame stays in its
+            // column and the plot moves by whole columns: old values do not change.
+            long long bin = (long long)std::floor(m.time / secondsPerColumn);
+            int column = place.width - 1 - (int)(nowBin - bin);
+            if (column < 0 || column >= place.width) continue;
+            columns[column].push_back(smoothed);
+            all.push_back(smoothed);
+        }
+        if (all.empty()) {
+            return;
+        }
+        size_t k = std::min(all.size() - 1, (size_t)(0.99 * all.size()));
+        std::nth_element(all.begin(), all.begin() + k, all.end());
+        // the scale in steps of 1, 2, 5 times a power of 10, so it changes rarely
+        double top = std::max(10.0, (double)all[k]);
+        double step = std::pow(10.0, std::floor(std::log10(top)));
+        top = top <= step ? step : top <= 2.0 * step ? 2.0 * step : top <= 5.0 * step ? 5.0 * step : 10.0 * step;
+        auto yFor = [&](double v) { return place.y + place.height - 1 - (int)std::min(place.height - 1.0, v / top * (place.height - 1)); };
+        // y axis: 0, half and the top of the scale (px/s), right-aligned next to the plot
+        for (double v : {0.0, top / 2.0, top}) {
+            std::string label = QString::number(v, 'f', 0).toStdString();
+            int baseline = 0;
+            cv::Size size = cv::getTextSize(label, font, axisFontScale, 1, &baseline);
+            int yv = yFor(v);
+            int ty = std::min(outer.y + outer.height - 1, std::max(outer.y + size.height, yv + size.height / 2));
+            cv::putText(panel, label, cv::Point(place.x - 4 - size.width, ty), font, axisFontScale, axisColour, 1, cv::LINE_AA);
+            cv::line(panel, cv::Point(place.x - 3, yv), cv::Point(place.x, yv), axisColour, 1);
+            // a thin grid line across the plot, under the curve
+            cv::line(panel, cv::Point(place.x + 1, yv), cv::Point(place.x + place.width - 2, yv), cv::Scalar(60, 60, 60), 1);
+        }
+        // x axis: a tick every 30 s of capture time, longer at every minute; they move with the plot
+        const long long firstTick = (long long)std::ceil((nowBin - place.width + 1) * secondsPerColumn / 30.0);
+        for (long long tick = std::max(0ll, firstTick); tick * 30.0 <= (nowBin + 1) * secondsPerColumn; tick++) {
+            int column = place.width - 1 - (int)(nowBin - (long long)std::floor(tick * 30.0 / secondsPerColumn));
+            if (column < 0 || column >= place.width) continue;
+            int length = tick % 2 == 0 ? std::max(6, place.height / 6) : std::max(3, place.height / 14);
+            int bottom = place.y + place.height - 1;
+            cv::line(panel, cv::Point(place.x + column, bottom), cv::Point(place.x + column, bottom - length), axisColour, 1);
+        }
+        cv::Point last(-1, -1);
+        for (int c = 0; c < place.width; c++) {
+            std::vector<float>& v = columns[c];
+            if (v.empty()) { last = cv::Point(-1, -1); continue; }
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            float median = v[v.size() / 2];
+            float max = *std::max_element(v.begin(), v.end());
+            cv::line(panel, cv::Point(place.x + c, yFor(median)), cv::Point(place.x + c, yFor(max)), cv::Scalar(70, 110, 70), 1);
+            cv::Point p(place.x + c, yFor(median));
+            if (last.x >= 0) cv::line(panel, last, p, cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
+            else cv::circle(panel, p, 0, cv::Scalar(0, 255, 0), 1);
+            last = p;
+        }
+    }
+
+    // A rose of the directions the head pointed to over the last MOTION_PLOT_SECONDS,
+    // in 36 sectors of 10 deg, as in the image (0 deg to the right, y down); the
+    // radius of a sector goes with the square root of its share, so the area does.
+    // The current direction is a line. lock is held by the caller.
+    void FishTrackPlugin::drawDirectionRose(cv::Mat& panel, cv::Rect place)
+    {
+        const int sectors = 36;
+        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
+        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
+        cv::Point2d centre(place.x + place.width / 2.0, place.y + place.height / 2.0);
+        double radius = std::min(place.width, place.height) / 2.0 - 4.0;
+        cv::circle(panel, centre, (int)radius, cv::Scalar(70, 70, 70), 1, cv::LINE_AA);
+        cv::circle(panel, centre, (int)(radius / 2), cv::Scalar(55, 55, 55), 1, cv::LINE_AA);
+        std::vector<int> counts(sectors, 0);
+        for (const MotionSample& m : motion_) {
+            if (!m.found) continue;
+            double a = std::fmod(m.theta + 2.0 * CV_PI, 2.0 * CV_PI);
+            counts[std::min(sectors - 1, (int)(a / (2.0 * CV_PI) * sectors))]++;
+        }
+        int most = *std::max_element(counts.begin(), counts.end());
+        if (most == 0) {
+            return;
+        }
+        for (int i = 0; i < sectors; i++) {
+            if (counts[i] == 0) continue;
+            double r = radius * std::sqrt((double)counts[i] / most);
+            std::vector<cv::Point> sector{cv::Point(cvRound(centre.x), cvRound(centre.y))};
+            for (int s = 0; s <= 4; s++) {
+                double a = (i + s / 4.0) * 2.0 * CV_PI / sectors;
+                sector.push_back(cv::Point(cvRound(centre.x + r * std::cos(a)), cvRound(centre.y + r * std::sin(a))));
+            }
+            cv::fillConvexPoly(panel, sector, cv::Scalar(200, 140, 60), cv::LINE_AA);
+        }
+        const MotionSample& last = motion_.back();
+        if (last.found) {
+            cv::line(panel, centre, cv::Point2d(centre.x + radius * std::cos(last.theta), centre.y + radius * std::sin(last.theta)),
+                    cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
+        }
+    }
+
+    cv::Mat FishTrackPlugin::addSidePanel(const cv::Mat& preview, const QStringList& lines)
+    {
+        const int margin = 8;
+        const int labelHeight = 24;
+        const int lineHeight = 20;
+        const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
+        int insetWidth = std::max(cols * 2, preview.cols / 5);
+        cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
+        // On the left, one below the other, each under its label: the mask, the live fish
+        // and the speed over the last 5 min, all of the same size. On the right a square
+        // rose of the directions, as high as the three together. The text below.
+        const bool plots = !config_.computeBgMode && tracker_.isReady();
+        cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
+        cv::Rect fishPlace(margin, maskPlace.br().y + labelHeight, insetSize.width, insetSize.height);
+        cv::Rect speedPlace(margin, fishPlace.br().y + labelHeight, insetSize.width, insetSize.height);
+        const int roseSide = speedPlace.br().y - maskPlace.y;
+        cv::Rect rosePlace(2 * margin + insetSize.width, maskPlace.y, roseSide, roseSide);
+        const int panelWidth = rosePlace.br().x + margin;
+        const int textTop = speedPlace.br().y + 2 * margin + 10;
+        int panelHeight = std::max(preview.rows, textTop + lineHeight * ((int)lines.size() + 2)); // +2: the room above the headings
+        cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
+        int y = textTop;
+        // A line without a tab is drawn as it is (a heading); one with tabs in columns,
+        // indented under the heading, each column as wide as its widest entry.
+        const int font = cv::FONT_HERSHEY_SIMPLEX;
+        const double fontScale = 0.45;
+        const int indent = 16, gap = 16;
+        std::vector<int> columnWidth;
+        for (const QString& line : lines) {
+            QStringList parts = line.split('\t');
+            for (int i = 0; parts.size() > 1 && i < parts.size() - 1; i++) {
+                int w = cv::getTextSize(parts[i].toStdString(), font, fontScale, 1, nullptr).width;
+                if ((int)columnWidth.size() <= i) columnWidth.push_back(0);
+                columnWidth[i] = std::max(columnWidth[i], w);
+            }
+        }
+        for (const QString& line : lines) {
+            QStringList parts = line.split('\t');
+            if (parts.size() == 1) {
+                if (y > textTop) y += lineHeight / 3; // room above a heading
+                cv::putText(panel, line.toStdString(), cv::Point(margin, y), font, fontScale,
+                        cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            }
+            else {
+                int x = margin + indent;
+                for (int i = 0; i < parts.size(); i++) {
+                    cv::putText(panel, parts[i].toStdString(), cv::Point(x, y), font, fontScale,
+                            cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
+                    if (i < (int)columnWidth.size()) x += columnWidth[i] + gap;
+                }
+            }
+            y += lineHeight;
+        }
+        if (plots) {
+            drawSpeedPlot(panel, speedPlace);
+            drawDirectionRose(panel, rosePlace);
+            cv::putText(panel, "speed, last 5 min", cv::Point(speedPlace.x, speedPlace.y - labelHeight + 14), font, fontScale,
+                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            cv::putText(panel, "direction, last 5 min", cv::Point(rosePlace.x, margin + 14), font, fontScale,
+                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        }
+        cv::Mat video = preview;
+        if (panel.rows > preview.rows) {
+            cv::copyMakeBorder(preview, video, 0, panel.rows - preview.rows, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(40, 40, 40));
+        }
+        if (config_.computeBgMode || !tracker_.isReady()) {
+            cv::Mat both;
+            cv::hconcat(video, panel, both);
+            return both;
+        }
+
+        // the mask
+        const cv::Mat& fishMask = tracker_.getFishMask();
+        QString maskLabel = QString("fish mask");
+        if (!fishMask.empty()) {
+            cv::Mat gray, inset;
+            fishMask.convertTo(gray, CV_8U, 255.0);
+            cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
+            cv::cvtColor(gray, inset, cv::COLOR_GRAY2BGR);
+            inset.copyTo(panel(maskPlace));
+            maskLabel += QString(", %1 frames").arg(tracker_.getFishMaskFrames());
+        }
+        else {
+            maskLabel += QString(": not learned");
+        }
+
+        // the live fish, where it was found last if it is not found now
+        QString fishLabel = QString("live fish");
+        FishEllipse fish = result_.ellipse;
+        if (fish.found && !showingStill_) {
+            lastShownFish_ = fish;
+        }
+        else {
+            fish = lastShownFish_;
+            fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
+        }
+        if (fish.found && !currentImage_.empty()) {
+            fish.x -= currentImageOffset_.x;
+            fish.y -= currentImageOffset_.y;
+            fish.centerX -= currentImageOffset_.x; // the crop is around the centre of the ellipse
+            fish.centerY -= currentImageOffset_.y;
+            cv::Mat crop = tracker_.cropLikeFishMask(currentImage_, fish, insetSize), inset;
+            if (!crop.empty()) {
+                cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
+                cv::cvtColor(crop, inset, cv::COLOR_GRAY2BGR);
+                // Green ticks at the borders: extended, they meet where the green cross
+                // (the head) is in the video
+                cv::Mat toCrop;
+                cv::invertAffineTransform(cv::Mat(tracker_.cropLikeFishMaskTransform(fish, insetSize)), toCrop);
+                double hx = fish.x; // between the eyes
+                double hy = fish.y;
+                int px = cvRound(toCrop.at<double>(0, 0) * hx + toCrop.at<double>(0, 1) * hy + toCrop.at<double>(0, 2));
+                int py = cvRound(toCrop.at<double>(1, 0) * hx + toCrop.at<double>(1, 1) * hy + toCrop.at<double>(1, 2));
+                const int tick = std::max(4, insetSize.height / 8);
+                const cv::Scalar green(0, 255, 0);
+                if (px >= 0 && px < inset.cols) {
+                    cv::line(inset, cv::Point(px, 0), cv::Point(px, tick), green, 1);
+                    cv::line(inset, cv::Point(px, inset.rows - 1 - tick), cv::Point(px, inset.rows - 1), green, 1);
+                }
+                if (py >= 0 && py < inset.rows) {
+                    cv::line(inset, cv::Point(0, py), cv::Point(tick, py), green, 1);
+                    cv::line(inset, cv::Point(inset.cols - 1 - tick, py), cv::Point(inset.cols - 1, py), green, 1);
+                }
+                inset.copyTo(panel(fishPlace));
+            }
+        }
+
+        cv::rectangle(panel, maskPlace, cv::Scalar(0, 255, 255), 1);
+        cv::rectangle(panel, fishPlace, cv::Scalar(0, 255, 255), 1);
+        cv::putText(panel, maskLabel.toStdString(), cv::Point(maskPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, fishPlace.y - labelHeight + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+                cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+        cv::Mat both;
+        cv::hconcat(video, panel, both);
+        return both;
+    }
+
+    QString FishTrackPlugin::getName()
+    {
+        return PLUGIN_NAME;
+    }
+
+    QString FishTrackPlugin::getDisplayName()
+    {
+        return PLUGIN_DISPLAY_NAME;
+    }
+
+    QVariantMap FishTrackPlugin::getConfigAsMap()
+    {
+        acquireLock();
+        QVariantMap configMap = config_.toMap();
+        releaseLock();
+        return configMap;
+    }
+
+    RtnStatus FishTrackPlugin::setConfigFromMap(QVariantMap configMap)
+    {
+        acquireLock();
+        FishTrackConfig config = config_;
+        releaseLock();
+        RtnStatus rtnStatus = config.fromMap(configMap);
+        if (!rtnStatus.success) {
+            return rtnStatus;
+        }
+        return applyConfig(config);
+    }
+
+    RtnStatus FishTrackPlugin::setConfigFromJson(QByteArray jsonArray)
+    {
+        RtnStatus rtnStatus;
+        QJsonParseError parseError;
+        QJsonDocument doc = QJsonDocument::fromJson(jsonArray, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            rtnStatus.success = false;
+            rtnStatus.message = QString("FishTrack: unable to parse configuration json: %1").arg(parseError.errorString());
+            return rtnStatus;
+        }
+        return setConfigFromMap(doc.object().toVariantMap());
+    }
+
+    // Set the configuration and prepare the tracker for it. The background image is
+    // read if its file changed (or always with reloadBackground).
+    RtnStatus FishTrackPlugin::applyConfig(FishTrackConfig config, bool reloadBackground)
+    {
+        RtnStatus rtnStatus;
+        cv::Mat newBgImage;
+        const QString path = config.bgImageFilePath;
+        bool wantRead = !path.isEmpty() && (reloadBackground || path != loadedBgPath_ || bgImage_.empty());
+        // in "compute background" mode the file is the output, it need not exist yet
+        if (wantRead && (QFileInfo::exists(path) || !config.computeBgMode)) {
+            try {
+                newBgImage = cv::imread(path.toStdString(), cv::IMREAD_GRAYSCALE);
+            }
+            catch (const cv::Exception& e) {
+                fprintf(stderr, "FishTrack: error reading background image: %s\n", e.what());
+            }
+            if (newBgImage.empty()) {
+                rtnStatus.success = false;
+                rtnStatus.message = QString("FishTrack: could not read background image %1").arg(path);
+                fprintf(stderr, "%s\n", rtnStatus.message.toStdString().c_str());
+            }
+            else {
+                printf("FishTrack: background image %s, %d x %d\n", path.toStdString().c_str(), newBgImage.cols, newBgImage.rows);
+                fflush(stdout);
+            }
+        }
+
+        acquireLock();
+        config_ = config;
+        if (!newBgImage.empty()) {
+            bgImage_ = newBgImage;
+            loadedBgPath_ = path;
+        }
+        if (!bgImage_.empty()) {
+            setDefaultRoi();
+            setTrackerBackground();
+        }
+        releaseLock();
+        lastFramePreviewed_ = -1;
+        updateUiFromConfig();
+        return rtnStatus;
+    }
+
+    FishTrackStats FishTrackPlugin::getStats()
+    {
+        acquireLock();
+        FishTrackStats stats = stats_;
+        releaseLock();
+        return stats;
+    }
+
+    // Commands of the HTTP interface (plugin-cmd). The track commands have the names
+    // and meaning of the FlyTrack plugin.
+    RtnStatus FishTrackPlugin::runCmdFromMap(QVariantMap cmdMap, bool showErrorDlg, QString& value)
+    {
+        RtnStatus rtnStatus;
+        QString errMsgTitle("Plugin runCmdFromMap Error");
+        if (!cmdMap.contains("cmd") || !cmdMap["cmd"].canConvert<QString>()) {
+            rtnStatus.success = false;
+            rtnStatus.message = QString("FishTrackPlugin::runCmdFromMap: cmd not found in map");
+        }
+        else {
+            QString cmd = cmdMap["cmd"].toString();
+            if (cmd == "pop-front-track" || cmd == "pop-back-track" || cmd == "get-last-clear-track") {
+                trackDequePtr_->acquireLock();
+                if (trackDequePtr_->empty()) {
+                    rtnStatus.success = false;
+                    rtnStatus.message = QString("Track queue empty");
+                }
+                else if (cmd == "pop-front-track") {
+                    value = fishTrackResultToJson(trackDequePtr_->front());
+                    trackDequePtr_->pop_front();
+                }
+                else {
+                    value = fishTrackResultToJson(trackDequePtr_->back());
+                    if (cmd == "pop-back-track") trackDequePtr_->pop_back();
+                    else trackDequePtr_->clear();
+                }
+                trackDequePtr_->releaseLock();
+                return rtnStatus; // an empty queue is no reason for a dialog
+            }
+            else if (cmd == "get-arena-params") {
+                acquireLock();
+                FishTrackResult arena;
+                const FishTrackParams& params = config_.track;
+                if (params.roiType == FISH_ROI_CIRCLE) {
+                    arena.ellipse.found = true;
+                    arena.ellipse.x = params.roiCenterX;
+                    arena.ellipse.y = params.roiCenterY;
+                    arena.ellipse.a = params.roiRadius;
+                    arena.ellipse.b = params.roiRadius;
+                }
+                else if (params.roiType == FISH_ROI_RECTANGLE) {
+                    // centre and half sides of the rectangle
+                    arena.ellipse.found = true;
+                    arena.ellipse.x = params.roiLeft + params.roiWidth / 2.0;
+                    arena.ellipse.y = params.roiTop + params.roiHeight / 2.0;
+                    arena.ellipse.a = params.roiWidth / 2.0;
+                    arena.ellipse.b = params.roiHeight / 2.0;
+                }
+                releaseLock();
+                value = fishTrackResultToJson(arena);
+            }
+            else if (cmd == "get-stats") {
+                value = statsToJson(getStats());
+            }
+            else {
+                rtnStatus.success = false;
+                rtnStatus.message = QString("FishTrackPlugin::runCmdFromMap: unknown cmd %1").arg(cmd);
+            }
+        }
+        if (!rtnStatus.success && showErrorDlg) {
+            QMessageBox::critical(this, errMsgTitle, rtnStatus.message);
+        }
+        return rtnStatus;
+    }
+
+    QString FishTrackPlugin::getLogFileExtension()
+    {
+        return LOG_FILE_EXTENSION;
+    }
+
+    QString FishTrackPlugin::getLogFilePostfix()
+    {
+        return LOG_FILE_POSTFIX;
+    }
+
+    QString FishTrackPlugin::getLogFileFullPath(bool includeAutoNaming)
+    {
+        if (!config_.trackFilePath.isEmpty()) {
+            return config_.trackFilePath;
+        }
+        return BiasPlugin::getLogFileFullPath(includeAutoNaming);
+    }
+
+    // Protected
+    // ------------------------------------------------------------------------
+
+    void FishTrackPlugin::showEvent(QShowEvent *event)
+    {
+        QDialog::showEvent(event);
+        updateUiFromConfig();
+    }
+
+    // lock is held by the caller
+    void FishTrackPlugin::trackFrame(const StampedImage& frame)
+    {
+        FishTrackResult result;
+        result.frame = frame.frameCount;
+        result.captureTime = frame.timeStamp;
+
+        bool canTrack = tracker_.isReady() && frame.image.size() == tracker_.getImageSize()
+            && frame.image.type() == CV_8UC1;
+        if (!canTrack && !warnedNotReady_) {
+            warnedNotReady_ = true;
+            if (!tracker_.isReady()) {
+                fprintf(stderr, "FishTrack: no background image, frames are not tracked\n");
+            }
+            else {
+                fprintf(stderr, "FishTrack: frame is %d x %d (type %d), background image is %d x %d (8 bit mono), frames are not tracked\n",
+                        frame.image.cols, frame.image.rows, frame.image.type(),
+                        tracker_.getImageSize().width, tracker_.getImageSize().height);
+            }
+        }
+        if (canTrack) {
+            auto start = std::chrono::steady_clock::now();
+            result.ellipse = tracker_.track(frame.image, frame.timeStamp);
+            // positions in pixels of the whole camera image, cropped or not
+            result.ellipse.x += cameraCrop_.x;
+            result.ellipse.y += cameraCrop_.y;
+            result.ellipse.centerX += cameraCrop_.x;
+            result.ellipse.centerY += cameraCrop_.y;
+            result.procMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+        if (canTrack && bgVideoWriter_ && frame.timeStamp >= nextBgVideoTime_) {
+            bgVideoWriter_->push(tracker_.getBackground().clone());
+            nextBgVideoTime_ = frame.timeStamp + config_.bgVideoInterval;
+        }
+        result.trackedTime = QDateTime::currentMSecsSinceEpoch();
+        QPointF originPos;
+        if (config_.origin(originPos)) {
+            result.haveOrigin = true;
+            result.originX = originPos.x();
+            result.originY = originPos.y();
+        }
+        result_ = result;
+
+        stats_.framesProcessed++;
+        stats_.sumMs += result.procMs;
+        // the first frame includes one-off work (OpenCL start, memory), it is not typical
+        if (stats_.framesProcessed > 1) {
+            stats_.maxMs = std::max(stats_.maxMs, result.procMs);
+            msHistogram_[std::min(msHistogram_.size() - 1, (size_t)std::max(0.0, result.procMs * 100.0))]++;
+        }
+        if (result.ellipse.found) {
+            stats_.framesFound++;
+            areaHistogram_[std::min(areaHistogram_.size() - 1, (size_t)std::max(0.0, result.ellipse.area))]++;
+            maxArea_ = std::max(maxArea_, result.ellipse.area);
+            double dt = result.captureTime - prevFishTime_;
+            speed_ = -1.0;
+            if (havePrevFish_ && dt > 0.0) {
+                speed_ = std::hypot(result.ellipse.x - prevFishX_, result.ellipse.y - prevFishY_) / dt;
+                speedHistogram_[std::min(speedHistogram_.size() - 1, (size_t)speed_)]++;
+                maxSpeed_ = std::max(maxSpeed_, speed_);
+            }
+            havePrevFish_ = true;
+            prevFishX_ = result.ellipse.x;
+            prevFishY_ = result.ellipse.y;
+            prevFishTime_ = result.captureTime;
+        }
+        else {
+            havePrevFish_ = false;
+            speed_ = -1.0;
+        }
+        motion_.push_back({result.captureTime, (float)speed_, (float)result.ellipse.theta, result.ellipse.found});
+        while (!motion_.empty() && result.captureTime - motion_.front().time > MOTION_PLOT_SECONDS) {
+            motion_.pop_front();
+        }
+        // for the share of the last 10 s and 60 s; frames skipped count as not found
+        recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});
+        while (!recent_.empty() && frame.timeStamp - recent_.front().time > 60.0) {
+            recent_.pop_front();
+        }
+
+        trackDequePtr_->acquireLock();
+        while ((int)trackDequePtr_->size() >= config_.maxTrackQueueLength) {
+            trackDequePtr_->pop_front();
+        }
+        trackDequePtr_->push_back(result);
+        trackDequePtr_->releaseLock();
+
+        if (loggingEnabled_ && logFile_.isOpen()) {
+            if (!firstLogEntry_) {
+                logStream_ << ",\n";
+            }
+            firstLogEntry_ = false;
+            logStream_ << "    " << fishTrackResultToJson(result);
+        }
+    }
+
+    // lock is held by the caller
+    void FishTrackPlugin::collectBackgroundFrame(const StampedImage& frame)
+    {
+        if (frame.image.empty() || frame.image.type() != CV_8UC1) {
+            return;
+        }
+        if (!bgFrames_.empty()) {
+            if (frame.image.size() != bgFrames_[0].size()) {
+                return;
+            }
+            if (frame.frameCount < lastBgFrame_ + bgSkip_) {
+                return;
+            }
+        }
+        bgFrames_.push_back(frame.image.clone());
+        lastBgFrame_ = frame.frameCount;
+        if ((int)bgFrames_.size() > MAX_BG_FRAMES) {
+            std::vector<cv::Mat> kept;
+            for (size_t i = 0; i < bgFrames_.size(); i += 2) {
+                kept.push_back(bgFrames_[i]);
+            }
+            bgFrames_.swap(kept);
+            bgSkip_ *= 2;
+        }
+    }
+
+    // Median of the frames collected, saved to the background image file and used as
+    // the background from now on. Runs on the GUI thread after the capture stopped.
+    void FishTrackPlugin::finishComputeBgMode()
+    {
+        acquireLock();
+        std::vector<cv::Mat> frames;
+        frames.swap(bgFrames_);
+        QString path = config_.bgImageFilePath;
+        releaseLock();
+        if (frames.empty()) {
+            fprintf(stderr, "FishTrack: no frames collected, no background image computed\n");
+            return;
+        }
+        printf("FishTrack: computing background image from %d frames\n", (int)frames.size());
+        fflush(stdout);
+        cv::Mat median = medianOfImages(frames);
+        frames.clear();
+
+        if (path.isEmpty()) {
+            path = QFileDialog::getSaveFileName(this, "Save Background Image File", QString(),
+                    "Image Files (*.png *.jpg *.bmp)");
+        }
+        bool saved = false;
+        if (!path.isEmpty()) {
+            try {
+                saved = cv::imwrite(path.toStdString(), median);
+            }
+            catch (const cv::Exception& e) {
+                fprintf(stderr, "FishTrack: error writing background image: %s\n", e.what());
+            }
+        }
+        if (saved) {
+            printf("FishTrack: background image saved to %s\n", path.toStdString().c_str());
+            fflush(stdout);
+        }
+        else {
+            fprintf(stderr, "FishTrack: background image not saved, file path: '%s'\n", path.toStdString().c_str());
+            QMessageBox::warning(this, QString("Background image not saved"),
+                    QString("Could not save the background image to file '%1'. "
+                        "It is used for tracking until BIAS closes, but it is not on disk.").arg(path));
+        }
+
+        acquireLock();
+        bgImage_ = median;
+        if (saved) {
+            config_.bgImageFilePath = path;
+            loadedBgPath_ = path;
+        }
+        setDefaultRoi();
+        setTrackerBackground();
+        releaseLock();
+        updateUiFromConfig();
+    }
+
+    // A ROI without a size would hide the whole image: use the largest circle which
+    // fits into the image, or the whole image. lock is held by the caller.
+    void FishTrackPlugin::setDefaultRoi()
+    {
+        FishTrackParams& params = config_.track;
+        if (bgImage_.empty()) {
+            return;
+        }
+        if (params.roiType == FISH_ROI_CIRCLE && params.roiRadius <= 0.0) {
+            params.roiCenterX = bgImage_.cols / 2.0;
+            params.roiCenterY = bgImage_.rows / 2.0;
+            params.roiRadius = std::min(bgImage_.cols, bgImage_.rows) / 2.0;
+        }
+        if (params.roiType == FISH_ROI_RECTANGLE && (params.roiWidth <= 0.0 || params.roiHeight <= 0.0)) {
+            params.roiLeft = 0.0;
+            params.roiTop = 0.0;
+            params.roiWidth = bgImage_.cols;
+            params.roiHeight = bgImage_.rows;
+        }
+    }
+
+    // The track is written if logging is on in BIAS or a track file is set
+    void FishTrackPlugin::openTrackFile()
+    {
+        loggingEnabled_ = false;
+        firstLogEntry_ = true;
+        if (config_.computeBgMode) {
+            return;
+        }
+        if (!getCameraWindow()->isLoggingEnabled() && config_.trackFilePath.isEmpty()) {
+            return;
+        }
+        QString path = getLogFileFullPath(true);
+        logFile_.setFileName(path);
+        if (logFile_.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            logStream_.setDevice(&logFile_);
+            logStream_ << "{\n  \"track\": [\n";
+            loggingEnabled_ = true;
+            printf("FishTrack: writing track to %s\n", path.toStdString().c_str());
+            fflush(stdout);
+        }
+        else {
+            fprintf(stderr, "FishTrack: failed to open track file %s\n", path.toStdString().c_str());
+        }
+    }
+
+    void FishTrackPlugin::closeTrackFile()
+    {
+        if (loggingEnabled_ && logFile_.isOpen()) {
+            logStream_ << "\n  ]\n}\n";
+            logStream_.flush();
+            logFile_.close();
+        }
+        loggingEnabled_ = false;
+    }
+
+    QString FishTrackPlugin::statsToJson(const FishTrackStats& stats)
+    {
+        acquireLock();
+        QString algorithm = QString::fromStdString(fishTrackAlgorithmToString(config_.track.algorithm));
+        bool openCLFallback = tracker_.usedOpenCLFallback();
+        releaseLock();
+        QString json = QString("{");
+        json += QString("\"frames_received\": %1,").arg(stats.framesReceived);
+        json += QString("\"frames_processed\": %1,").arg(stats.framesProcessed);
+        json += QString("\"frames_skipped\": %1,").arg(stats.framesSkipped);
+        json += QString("\"frames_found\": %1,").arg(stats.framesFound);
+        json += QString("\"mean_ms\": %1,").arg(stats.framesProcessed > 0 ? stats.sumMs / stats.framesProcessed : 0.0, 0, 'f', 3);
+        json += QString("\"max_ms\": %1,").arg(stats.maxMs, 0, 'f', 3);
+        json += QString("\"algorithm\": \"%1\",").arg(algorithm);
+        json += QString("\"opencl_fallback\": %1").arg(openCLFallback ? "true" : "false");
+        json += QString("}");
+        return json;
+    }
+
+    // Settings dialog
+    // ------------------------------------------------------------------------
+
+    void FishTrackPlugin::setupUi()
+    {
+        setWindowTitle(QString("Fish Track Settings"));
+
+        modeComboBox_ = new QComboBox(this);
+        modeComboBox_->addItem("Track Fish");
+        modeComboBox_->addItem("Compute Background Image");
+
+        bgImageFilePathLineEdit_ = new QLineEdit(this);
+        bgImageFilePathLineEdit_->setMinimumWidth(320);
+        bgImageFilePathButton_ = new QPushButton("...", this);
+        bgImageFilePathButton_->setMaximumWidth(32);
+        loadBgButton_ = new QPushButton("Load", this);
+        QHBoxLayout *bgLayout = new QHBoxLayout();
+        bgLayout->addWidget(bgImageFilePathLineEdit_);
+        bgLayout->addWidget(bgImageFilePathButton_);
+        bgLayout->addWidget(loadBgButton_);
+
+        nFramesSkipSpinBox_ = new QSpinBox(this);
+        nFramesSkipSpinBox_->setRange(1, 1000000);
+        nFramesSkipSpinBox_->setToolTip("Frames between two frames kept for the background image");
+
+        algorithmComboBox_ = new QComboBox(this);
+        algorithmComboBox_->addItem("Subsample (every n-th pixel)", FISH_ALG_SUBSAMPLE);
+        algorithmComboBox_->addItem("Resize (average of n x n pixels)", FISH_ALG_RESIZE_AREA);
+        algorithmComboBox_->addItem("Full resolution", FISH_ALG_FULL_RES);
+        algorithmComboBox_->addItem("GPU (OpenCL)", FISH_ALG_OPENCL);
+
+        downsampleSpinBox_ = new QSpinBox(this);
+        downsampleSpinBox_->setRange(1, 64);
+        downsampleSpinBox_->setToolTip("n: the fish is searched on an image reduced by this factor");
+        refineCheckBox_ = new QCheckBox("Fit the fish at full resolution", this);
+        refineCheckBox_->setToolTip("Fit the ellipse at full resolution in a box around the fish found on the reduced image");
+
+        fishVsBgComboBox_ = new QComboBox(this);
+        fishVsBgComboBox_->addItem("Fish darker than background", FISH_DARKER_THAN_BG);
+        fishVsBgComboBox_->addItem("Fish brighter than background", FISH_BRIGHTER_THAN_BG);
+        fishVsBgComboBox_->addItem("Any difference", FISH_ANY_DIFFERENCE_BG);
+
+        relativeThresholdSpinBox_ = new QDoubleSpinBox(this);
+        relativeThresholdSpinBox_->setRange(0.0, 1.0);
+        relativeThresholdSpinBox_->setDecimals(2);
+        relativeThresholdSpinBox_->setSingleStep(0.05);
+        relativeThresholdSpinBox_->setToolTip("A pixel is foreground if it differs from the background by this fraction of the background brightness");
+        thresholdSpinBox_ = new QSpinBox(this);
+        thresholdSpinBox_->setRange(0, 255);
+        thresholdSpinBox_->setToolTip("... and by at least this many gray levels");
+        maxCandidatesSpinBox_ = new QSpinBox(this);
+        maxCandidatesSpinBox_->setRange(1, 100);
+        maxCandidatesSpinBox_->setToolTip("Largest blobs which are scored per frame");
+        speedScaleSpinBox_ = new QDoubleSpinBox(this);
+        speedScaleSpinBox_->setRange(1.0, 1000000.0);
+        speedScaleSpinBox_->setDecimals(0);
+        speedScaleSpinBox_->setSingleStep(50.0);
+        speedScaleSpinBox_->setToolTip("Speed at which the fish likelihood is 0.6; it is 0.14 at twice this speed");
+        maskAdaptFramesSpinBox_ = new QSpinBox(this);
+        maskAdaptFramesSpinBox_->setRange(1, 1000000);
+        maskAdaptFramesSpinBox_->setToolTip("Frames the fish mask is averaged over");
+        maskUpdateLikelihoodSpinBox_ = new QDoubleSpinBox(this);
+        maskUpdateLikelihoodSpinBox_->setRange(0.0, 1.0);
+        maskUpdateLikelihoodSpinBox_->setDecimals(2);
+        maskUpdateLikelihoodSpinBox_->setSingleStep(0.05);
+        maskUpdateLikelihoodSpinBox_->setToolTip("Likelihood (fish x mask) a frame needs to update the fish mask");
+        minAreaSpinBox_ = new QSpinBox(this);
+        minAreaSpinBox_->setRange(1, 100000000);
+        minAreaSpinBox_->setToolTip("Smallest area of the fish, in pixels of the full image");
+        mergeCellsSpinBox_ = new QSpinBox(this);
+        mergeCellsSpinBox_->setRange(0, 50);
+        mergeCellsSpinBox_->setToolTip("Pieces of the foreground this many cells (of the downsample factor) apart are one candidate: a larva falls apart into eyes, body and tail. 0: none");
+        bootstrapMinAreaSpinBox_ = new QSpinBox(this);
+        bootstrapMinAreaSpinBox_->setRange(0, 100000000);
+        bootstrapMinAreaSpinBox_->setSingleStep(100);
+        bootstrapMinAreaSpinBox_->setToolTip("While the fish is learned, only a candidate of at least this area (pixels) is taken as the fish");
+        maxAreaSpinBox_ = new QSpinBox(this);
+        maxAreaSpinBox_->setRange(0, 100000000);
+        maxAreaSpinBox_->setSingleStep(1000);
+        maxAreaSpinBox_->setToolTip("Blobs larger than this (pixels of the full image) are never the fish, "
+                "for example an arm or a change of the light. 0: no limit");
+        shiftToleranceSpinBox_ = new QSpinBox(this);
+        shiftToleranceSpinBox_->setRange(0, 50);
+        shiftToleranceSpinBox_->setToolTip("Waves on the surface move the image of the background by a few pixels. "
+                "A pixel only counts if it is darker or brighter than all background pixels within this distance. 0: off");
+        pathTrackingCheckBox_ = new QCheckBox("Path tracking: the fish is the end of the most likely path over all frames", this);
+        pathTrackingCheckBox_->setToolTip("Instead of the most likely blob in this frame. A single frame in which something "
+                "else looks like the fish does not take the track away, and the fish is reported as not found while it is hidden");
+
+        roiTypeComboBox_ = new QComboBox(this);
+        roiTypeComboBox_->addItem("None");
+        roiTypeComboBox_->addItem("Circle");
+        roiTypeComboBox_->addItem("Rectangle");
+        roiCenterXSpinBox_ = new QDoubleSpinBox(this);
+        roiCenterYSpinBox_ = new QDoubleSpinBox(this);
+        roiRadiusSpinBox_ = new QDoubleSpinBox(this);
+        roiLeftSpinBox_ = new QDoubleSpinBox(this);
+        roiTopSpinBox_ = new QDoubleSpinBox(this);
+        roiWidthSpinBox_ = new QDoubleSpinBox(this);
+        roiHeightSpinBox_ = new QDoubleSpinBox(this);
+        for (QDoubleSpinBox *spinBox : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            spinBox->setRange(0.0, 100000.0);
+            spinBox->setDecimals(1);
+        }
+        QHBoxLayout *roiLayout = new QHBoxLayout();
+        roiLayout->addWidget(new QLabel("Center X", this));
+        roiLayout->addWidget(roiCenterXSpinBox_);
+        roiLayout->addWidget(new QLabel("Center Y", this));
+        roiLayout->addWidget(roiCenterYSpinBox_);
+        roiLayout->addWidget(new QLabel("Radius", this));
+        roiLayout->addWidget(roiRadiusSpinBox_);
+        QHBoxLayout *roiRectLayout = new QHBoxLayout();
+        roiRectLayout->addWidget(new QLabel("Left", this));
+        roiRectLayout->addWidget(roiLeftSpinBox_);
+        roiRectLayout->addWidget(new QLabel("Top", this));
+        roiRectLayout->addWidget(roiTopSpinBox_);
+        roiRectLayout->addWidget(new QLabel("Width", this));
+        roiRectLayout->addWidget(roiWidthSpinBox_);
+        roiRectLayout->addWidget(new QLabel("Height", this));
+        roiRectLayout->addWidget(roiHeightSpinBox_);
+
+        bgFadeTimeSpinBox_ = new QDoubleSpinBox(this);
+        bgFadeTimeSpinBox_->setRange(0.0, 1000000.0);
+        bgFadeTimeSpinBox_->setDecimals(0);
+        bgFadeTimeSpinBox_->setSingleStep(10.0);
+        bgFadeTimeSpinBox_->setToolTip("The background follows the scene: what does not move fades into it within about this time. "
+                "0: the background image is not changed");
+
+        headFromShapeCheckBox_ = new QCheckBox("Before the mask is built: head at the thicker end of the fish", this);
+        showForegroundCheckBox_ = new QCheckBox("Show foreground pixels in the plugin preview", this);
+
+        autoFitRoiButton_ = new QPushButton("Auto-fit", this);
+        autoFitRoiButton_->setToolTip("Guess the ROI from the background image: the lit tank inside its walls. "
+                "Check the result; drag the ROI on the image to correct it.");
+        cropCameraCheckBox_ = new QCheckBox("While tracking, the camera sends only the ROI (higher frame rate)", this);
+        cropCameraCheckBox_->setToolTip("At the start of a capture the camera is cropped to the ROI and set back "
+                "afterwards. If it ran at its highest frame rate, it runs at the higher maximum of the smaller image. "
+                "Recorded videos are cropped as well.");
+
+        originPointsButton_ = new QPushButton("Set origin points", this);
+        originPointsButton_->setCheckable(true);
+        originPointsButton_->setToolTip("While pressed: on the background image a left click adds a point, a right click "
+                "removes the nearest one. Rectangle ROI: 4 points, the origin (0,0) is their mean. Circle ROI: 3 points on "
+                "the circumference, the origin is the centre of the circle. Positions are then from the origin, "
+                "x to the right, y up, in camera pixels.");
+        originLabel_ = new QLabel(this);
+        QHBoxLayout *originLayout = new QHBoxLayout();
+        originLayout->addWidget(originPointsButton_);
+        originLayout->addWidget(originLabel_, 1);
+
+        trackFilePathLineEdit_ = new QLineEdit(this);
+        trackFilePathLineEdit_->setToolTip("File for the track. Empty: next to the video file, if logging is on");
+        trackFilePathButton_ = new QPushButton("...", this);
+        trackFilePathButton_->setMaximumWidth(32);
+        QHBoxLayout *trackLayout = new QHBoxLayout();
+        trackLayout->addWidget(trackFilePathLineEdit_);
+        trackLayout->addWidget(trackFilePathButton_);
+
+        statsLabel_ = new QLabel(this);
+
+        QFormLayout *formLayout = new QFormLayout();
+        formLayout->addRow("Mode", modeComboBox_);
+        formLayout->addRow("Background image", bgLayout);
+        formLayout->addRow("Background frame interval", nFramesSkipSpinBox_);
+        formLayout->addRow("Algorithm", algorithmComboBox_);
+        formLayout->addRow("Reduce image by", downsampleSpinBox_);
+        formLayout->addRow("", refineCheckBox_);
+        formLayout->addRow("Comparison", fishVsBgComboBox_);
+        formLayout->addRow("Threshold (fraction of background)", relativeThresholdSpinBox_);
+        formLayout->addRow("Threshold (gray levels, at least)", thresholdSpinBox_);
+        formLayout->addRow("Minimum area (pixels)", minAreaSpinBox_);
+        formLayout->addRow("Maximum area (pixels)", maxAreaSpinBox_);
+        formLayout->addRow("Smallest fish to learn (pixels)", bootstrapMinAreaSpinBox_);
+        formLayout->addRow("Merge pieces within (cells)", mergeCellsSpinBox_);
+        formLayout->addRow("Wave tolerance (pixels)", shiftToleranceSpinBox_);
+        QHBoxLayout *roiTypeLayout = new QHBoxLayout();
+        roiTypeLayout->addWidget(roiTypeComboBox_, 1);
+        roiTypeLayout->addWidget(autoFitRoiButton_);
+        formLayout->addRow("ROI", roiTypeLayout);
+        formLayout->addRow("Circle", roiLayout);
+        formLayout->addRow("Rectangle", roiRectLayout);
+        formLayout->addRow("", cropCameraCheckBox_);
+        formLayout->addRow("Origin", originLayout);
+        formLayout->addRow("Background fade time (s)", bgFadeTimeSpinBox_);
+        formLayout->addRow("Candidates per frame", maxCandidatesSpinBox_);
+        formLayout->addRow("Speed scale (pixels per second)", speedScaleSpinBox_);
+        formLayout->addRow("Mask averaged over (frames)", maskAdaptFramesSpinBox_);
+        formLayout->addRow("Mask update likelihood", maskUpdateLikelihoodSpinBox_);
+        formLayout->addRow("", pathTrackingCheckBox_);
+        formLayout->addRow("", headFromShapeCheckBox_);
+        formLayout->addRow("", showForegroundCheckBox_);
+        formLayout->addRow("Track file", trackLayout);
+        formLayout->addRow("Tracking", statsLabel_);
+
+        QPushButton *applyButton = new QPushButton("Apply", this);
+        QPushButton *doneButton = new QPushButton("Done", this);
+        QPushButton *cancelButton = new QPushButton("Cancel", this);
+        doneButton->setDefault(true);
+        QHBoxLayout *buttonLayout = new QHBoxLayout();
+        buttonLayout->addWidget(applyButton);
+        buttonLayout->addWidget(doneButton);
+        buttonLayout->addWidget(cancelButton);
+
+        QVBoxLayout *controlsLayout = new QVBoxLayout();
+        controlsLayout->addLayout(formLayout);
+        controlsLayout->addStretch(1);
+        controlsLayout->addLayout(buttonLayout);
+
+        // background image with the ROI, scaled to the label with its aspect ratio kept
+        bgPreviewLabel_ = new QLabel(this);
+        bgPreviewLabel_->setMinimumSize(400, 400);
+        bgPreviewLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        bgPreviewLabel_->setAlignment(Qt::AlignCenter);
+        bgPreviewLabel_->setFrameShape(QFrame::StyledPanel);
+        bgPreviewLabel_->setText("No background image");
+        bgPreviewLabel_->setToolTip("Drag the edges, corners or inside of the ROI to change it; "
+                "drag outside of it to draw a new rectangle");
+        bgPreviewLabel_->setMouseTracking(true);
+        bgPreviewLabel_->installEventFilter(this);
+
+        QHBoxLayout *mainLayout = new QHBoxLayout(this);
+        mainLayout->addLayout(controlsLayout);
+        mainLayout->addWidget(bgPreviewLabel_, 1);
+
+        connect(applyButton, SIGNAL(clicked()), this, SLOT(applyPushButtonClicked()));
+        connect(doneButton, SIGNAL(clicked()), this, SLOT(donePushButtonClicked()));
+        connect(cancelButton, SIGNAL(clicked()), this, SLOT(cancelPushButtonClicked()));
+        connect(loadBgButton_, SIGNAL(clicked()), this, SLOT(loadBgPushButtonClicked()));
+        connect(bgImageFilePathButton_, SIGNAL(clicked()), this, SLOT(bgImageFilePathButtonClicked()));
+        connect(trackFilePathButton_, SIGNAL(clicked()), this, SLOT(trackFilePathButtonClicked()));
+        connect(modeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
+        connect(algorithmComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
+        connect(roiTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
+        connect(autoFitRoiButton_, SIGNAL(clicked()), this, SLOT(autoFitRoiButtonClicked()));
+        connect(originPointsButton_, SIGNAL(toggled(bool)), this, SLOT(originPointsButtonToggled(bool)));
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            connect(box, SIGNAL(valueChanged(double)), this, SLOT(roiValuesChanged()));
+        }
+
+        statsTimer_ = new QTimer(this);
+        connect(statsTimer_, SIGNAL(timeout()), this, SLOT(updateStatsLabel()));
+        statsTimer_->start(STATS_TIMER_MS);
+    }
+
+    void FishTrackPlugin::updateUiFromConfig()
+    {
+        acquireLock();
+        FishTrackConfig config = config_;
+        releaseLock();
+        modeComboBox_->setCurrentIndex(config.computeBgMode ? 1 : 0);
+        bgImageFilePathLineEdit_->setText(config.bgImageFilePath);
+        nFramesSkipSpinBox_->setValue(config.nFramesSkipBgEst);
+        algorithmComboBox_->setCurrentIndex(algorithmComboBox_->findData(config.track.algorithm));
+        downsampleSpinBox_->setValue(config.track.downsampleFactor);
+        refineCheckBox_->setChecked(config.track.refineFullRes);
+        fishVsBgComboBox_->setCurrentIndex(fishVsBgComboBox_->findData(config.track.fishVsBgMode));
+        relativeThresholdSpinBox_->setValue(config.track.relativeThreshold);
+        thresholdSpinBox_->setValue(config.track.backgroundThreshold);
+        maxCandidatesSpinBox_->setValue(config.track.maxCandidates);
+        speedScaleSpinBox_->setValue(config.track.speedScale);
+        maskAdaptFramesSpinBox_->setValue(config.track.maskAdaptFrames);
+        maskUpdateLikelihoodSpinBox_->setValue(config.track.maskUpdateLikelihood);
+        minAreaSpinBox_->setValue(config.track.minArea);
+        mergeCellsSpinBox_->setValue(config.track.mergeCells);
+        bootstrapMinAreaSpinBox_->setValue((int)config.track.bootstrapMinArea);
+        maxAreaSpinBox_->setValue((int)config.track.maxArea);
+        shiftToleranceSpinBox_->setValue(config.track.shiftTolerance);
+        pathTrackingCheckBox_->setChecked(config.track.pathTracking);
+        roiTypeComboBox_->setCurrentIndex((int)config.track.roiType);
+        roiLeftSpinBox_->setValue(config.track.roiLeft);
+        roiTopSpinBox_->setValue(config.track.roiTop);
+        roiWidthSpinBox_->setValue(config.track.roiWidth);
+        roiHeightSpinBox_->setValue(config.track.roiHeight);
+        bgFadeTimeSpinBox_->setValue(config.track.bgFadeTime);
+        roiCenterXSpinBox_->setValue(config.track.roiCenterX);
+        roiCenterYSpinBox_->setValue(config.track.roiCenterY);
+        roiRadiusSpinBox_->setValue(config.track.roiRadius);
+        headFromShapeCheckBox_->setChecked(config.track.headFromShape);
+        showForegroundCheckBox_->setChecked(config.showForeground);
+        cropCameraCheckBox_->setChecked(config.cropCamera);
+        trackFilePathLineEdit_->setText(config.trackFilePath);
+        uiOriginPoints_ = config.originPoints;
+        updateOriginLabel();
+        setUiEnabled();
+        updateBgPreview();
+    }
+
+    // Show the background image in use, with the ROI, in the dialog. The image is
+    // reduced first: the pixmap kept is at most BG_PREVIEW_MAX_SIZE pixels wide.
+    void FishTrackPlugin::updateBgPreview()
+    {
+        const int BG_PREVIEW_MAX_SIZE = 1024;
+        acquireLock();
+        cv::Mat bgImage = bgImage_; // shares the pixels, which are not changed once set
+        FishTrackConfig config = config_;
+        releaseLock();
+        if (bgImage.empty()) {
+            bgPreviewPixmap_ = QPixmap();
+            bgPreviewGray_ = cv::Mat();
+            bgPreviewSource_ = nullptr;
+            bgPreviewLabel_->setPixmap(QPixmap());
+            bgPreviewLabel_->setText("No background image");
+            return;
+        }
+        // reduced once per background image: the ROI is redrawn while it is dragged
+        if (bgImage.data != bgPreviewSource_ || bgPreviewGray_.empty()) {
+            bgPreviewStep_ = std::max(1, (std::max(bgImage.cols, bgImage.rows) + BG_PREVIEW_MAX_SIZE - 1) / BG_PREVIEW_MAX_SIZE);
+            cv::resize(bgImage, bgPreviewGray_, cv::Size(std::max(1, bgImage.cols / bgPreviewStep_), std::max(1, bgImage.rows / bgPreviewStep_)),
+                    0, 0, cv::INTER_AREA);
+            bgPreviewSource_ = bgImage.data;
+            bgPreviewFullSize_ = bgImage.size();
+        }
+        // the ROI as it is in the dialog, applied or not
+        getUiValues(config);
+        cv::Mat rgb;
+        cv::cvtColor(bgPreviewGray_, rgb, cv::COLOR_GRAY2RGB);
+        drawRoi(rgb, config.track, 1.0 / bgPreviewStep_, cv::Scalar(255, 255, 0), 2);
+        drawOrigin(rgb, config, 1.0 / bgPreviewStep_, cv::Point2d(0.0, 0.0));
+        if (config.cropCamera && config.track.roiType != FISH_ROI_NONE) {
+            // what the camera will send
+            acquireLock();
+            cv::Rect crop = cropRectFor(config);
+            releaseLock();
+            if (!crop.empty()) {
+                double s = 1.0 / bgPreviewStep_;
+                cv::rectangle(rgb, cv::Point(cvRound(crop.x * s), cvRound(crop.y * s)),
+                        cv::Point(cvRound(crop.br().x * s), cvRound(crop.br().y * s)), cv::Scalar(255, 128, 0), 1);
+            }
+        }
+        QImage image(rgb.data, rgb.cols, rgb.rows, (int)rgb.step, QImage::Format_RGB888);
+        bgPreviewPixmap_ = QPixmap::fromImage(image); // copies the pixels
+        scaleBgPreview();
+    }
+
+    void FishTrackPlugin::scaleBgPreview()
+    {
+        if (bgPreviewPixmap_.isNull()) {
+            return;
+        }
+        QSize size = bgPreviewLabel_->contentsRect().size();
+        if (size.isEmpty()) {
+            return;
+        }
+        QPixmap scaled = bgPreviewPixmap_.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        acquireLock();
+        cv::Mat bgImage = bgImage_;
+        releaseLock();
+        if (zoomVisible_ && originPointsButton_->isChecked() && !bgImage.empty() && bgImage.type() == CV_8UC1) {
+            // The pixels around the mouse, one camera pixel per screen pixel, in the corner
+            // of the image opposite to the mouse; a crosshair where the mouse is
+            const int zoomSize = std::min(240, std::min(scaled.width(), scaled.height()) / 2);
+            int cx = cvRound(zoomImagePos_.x()), cy = cvRound(zoomImagePos_.y());
+            cv::Rect wanted(cx - zoomSize / 2, cy - zoomSize / 2, zoomSize, zoomSize);
+            cv::Rect inside = wanted & cv::Rect(0, 0, bgImage.cols, bgImage.rows);
+            cv::Mat zoom(zoomSize, zoomSize, CV_8UC1, cv::Scalar(0));
+            if (!inside.empty()) {
+                bgImage(inside).copyTo(zoom(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
+            }
+            cv::Mat zoomRgb;
+            cv::cvtColor(zoom, zoomRgb, cv::COLOR_GRAY2RGB);
+            // the points clicked so far
+            for (const QPointF& p : uiOriginPoints_) {
+                cv::Point q(cvRound(p.x()) - wanted.x, cvRound(p.y()) - wanted.y);
+                cv::circle(zoomRgb, q, 4, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
+            }
+            const int c = zoomSize / 2;
+            // a small crosshair: arms of 6 pixels, 2 pixels from the mouse pixel
+            const int arm = 6, gap = 2;
+            cv::line(zoomRgb, cv::Point(c, c - gap - arm), cv::Point(c, c - gap), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c, c + gap), cv::Point(c, c + gap + arm), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c - gap - arm, c), cv::Point(c - gap, c), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), cv::Scalar(0, 255, 0), 1);
+            cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
+            QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
+            const int offset = 30; // the mouse stays at least this far outside of the zoom
+            double shownScale = (double)scaled.width() / bgImage.cols;
+            cv::Point corner = zoomCornerTowardsCentre(zoomImagePos_.x() * shownScale, zoomImagePos_.y() * shownScale,
+                    scaled.width(), scaled.height(), zoomSize, offset);
+            int x = corner.x, y = corner.y;
+            x = std::max(0, std::min(scaled.width() - zoomSize, x));
+            y = std::max(0, std::min(scaled.height() - zoomSize, y));
+            QPainter painter(&scaled);
+            painter.drawImage(x, y, zoomImage);
+            painter.setPen(QColor(255, 255, 0));
+            painter.drawText(x + 4, y + zoomSize - 6, QString("(%1, %2)").arg(cx).arg(cy));
+        }
+        bgPreviewLabel_->setPixmap(scaled);
+    }
+
+    // The points of the origin (white rings) and the origin (magenta cross). scale: image
+    // pixels per pixel of the configuration; offset: where the image is in those pixels.
+    void FishTrackPlugin::drawOrigin(cv::Mat& image, const FishTrackConfig& config, double scale, cv::Point2d offset) const
+    {
+        for (const QPointF& p : config.originPoints) {
+            cv::Point q(cvRound((p.x() - offset.x) * scale), cvRound((p.y() - offset.y) * scale));
+            cv::circle(image, q, 5, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+        }
+        QPointF originPos;
+        if (config.origin(originPos)) {
+            cv::Point q(cvRound((originPos.x() - offset.x) * scale), cvRound((originPos.y() - offset.y) * scale));
+            cv::drawMarker(image, q, cv::Scalar(255, 0, 255), cv::MARKER_CROSS, 9, 1);
+        }
+    }
+
+    void FishTrackPlugin::updateOriginLabel()
+    {
+        int needed = FishTrackConfig::originPointsNeeded((FishRoiType)roiTypeComboBox_->currentIndex());
+        if (needed == 0) {
+            originLabel_->setText("needs a rectangle or circle ROI");
+            return;
+        }
+        FishTrackConfig config;
+        config.track.roiType = (FishRoiType)roiTypeComboBox_->currentIndex();
+        config.originPoints = uiOriginPoints_;
+        QPointF originPos;
+        if (config.origin(originPos)) {
+            originLabel_->setText(QString("%1 points, origin at (%2, %3)").arg(needed)
+                    .arg(originPos.x(), 0, 'f', 1).arg(originPos.y(), 0, 'f', 1));
+        }
+        else {
+            originLabel_->setText(QString("%1 of %2 points: camera pixels").arg(uiOriginPoints_.size()).arg(needed));
+        }
+    }
+
+    void FishTrackPlugin::originPointsButtonToggled(bool checked)
+    {
+        zoomVisible_ = false;
+        bgPreviewLabel_->setCursor(checked ? Qt::CrossCursor : Qt::ArrowCursor);
+        scaleBgPreview();
+    }
+
+    // Left click: add a point (up to the number the ROI needs); right click: remove the
+    // nearest point; moving: the zoom follows the mouse
+    bool FishTrackPlugin::handleOriginMouse(QEvent *event)
+    {
+        if (!originPointsButton_->isChecked()) {
+            return false;
+        }
+        QEvent::Type type = event->type();
+        if (type == QEvent::Leave) {
+            zoomVisible_ = false;
+            scaleBgPreview();
+            return false;
+        }
+        if (type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease) {
+            return false;
+        }
+        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
+        QPointF p;
+        if (!previewToImage(mouse->pos(), p)) {
+            return true;
+        }
+        bool onImage = p.x() >= 0.0 && p.y() >= 0.0 && p.x() < bgPreviewFullSize_.width && p.y() < bgPreviewFullSize_.height;
+        if (type == QEvent::MouseButtonPress && onImage) {
+            int needed = FishTrackConfig::originPointsNeeded((FishRoiType)roiTypeComboBox_->currentIndex());
+            if (mouse->button() == Qt::LeftButton && uiOriginPoints_.size() < needed) {
+                uiOriginPoints_.append(QPointF(std::floor(p.x()), std::floor(p.y())));
+            }
+            else if (mouse->button() == Qt::RightButton && !uiOriginPoints_.isEmpty()) {
+                int nearest = 0;
+                for (int i = 1; i < uiOriginPoints_.size(); i++) {
+                    if (QLineF(p, uiOriginPoints_[i]).length() < QLineF(p, uiOriginPoints_[nearest]).length()) nearest = i;
+                }
+                uiOriginPoints_.removeAt(nearest);
+            }
+            updateOriginLabel();
+            updateBgPreview();
+        }
+        zoomVisible_ = onImage;
+        zoomImagePos_ = p;
+        scaleBgPreview();
+        return true;
+    }
+
+    // Scale the background image again when its label changes size; mouse editing of the ROI
+    bool FishTrackPlugin::eventFilter(QObject *watched, QEvent *event)
+    {
+        if (watched == bgPreviewLabel_) {
+            if (event->type() == QEvent::Resize) {
+                scaleBgPreview();
+            }
+            else if (handleOriginMouse(event) || handlePreviewMouse(event)) {
+                return true;
+            }
+        }
+        return BiasPlugin::eventFilter(watched, event);
+    }
+
+    // label pixels per pixel of the background image
+    double FishTrackPlugin::previewScale() const
+    {
+        const QPixmap shown = bgPreviewLabel_->pixmap(Qt::ReturnByValue);
+        if (shown.isNull() || bgPreviewFullSize_.width <= 0) {
+            return 0.0;
+        }
+        return (double)shown.width() / bgPreviewFullSize_.width;
+    }
+
+    bool FishTrackPlugin::previewToImage(QPoint labelPos, QPointF& imagePos) const
+    {
+        const QPixmap shown = bgPreviewLabel_->pixmap(Qt::ReturnByValue);
+        double scale = previewScale();
+        if (scale <= 0.0) {
+            return false;
+        }
+        // the pixmap is centred in the label
+        QRect area = bgPreviewLabel_->contentsRect();
+        double x0 = area.x() + (area.width() - shown.width()) / 2.0;
+        double y0 = area.y() + (area.height() - shown.height()) / 2.0;
+        imagePos = QPointF((labelPos.x() - x0) / scale, (labelPos.y() - y0) / scale);
+        return true;
+    }
+
+    // The part of the ROI at imagePos: edges and corners (ROI_DRAG_LEFT | ROI_DRAG_TOP ...),
+    // the inside, or the rim of a circle. tolerance in pixels of the image.
+    int FishTrackPlugin::roiPartAt(const FishTrackParams& params, QPointF p, double tolerance) const
+    {
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            double d = std::hypot(p.x() - params.roiCenterX, p.y() - params.roiCenterY);
+            if (std::abs(d - params.roiRadius) <= tolerance) return ROI_DRAG_RADIUS;
+            if (d < params.roiRadius) return ROI_DRAG_MOVE;
+            return ROI_DRAG_NONE;
+        }
+        if (params.roiType == FISH_ROI_RECTANGLE) {
+            double x0 = params.roiLeft, y0 = params.roiTop;
+            double x1 = x0 + params.roiWidth, y1 = y0 + params.roiHeight;
+            bool insideX = p.x() > x0 - tolerance && p.x() < x1 + tolerance;
+            bool insideY = p.y() > y0 - tolerance && p.y() < y1 + tolerance;
+            if (!insideX || !insideY) return ROI_DRAG_NONE;
+            int part = ROI_DRAG_NONE;
+            if (std::abs(p.x() - x0) <= tolerance) part |= ROI_DRAG_LEFT;
+            else if (std::abs(p.x() - x1) <= tolerance) part |= ROI_DRAG_RIGHT;
+            if (std::abs(p.y() - y0) <= tolerance) part |= ROI_DRAG_TOP;
+            else if (std::abs(p.y() - y1) <= tolerance) part |= ROI_DRAG_BOTTOM;
+            return part == ROI_DRAG_NONE ? ROI_DRAG_MOVE : part;
+        }
+        return ROI_DRAG_NONE;
+    }
+
+    // Put a ROI into the dialog (not applied until Apply or Done)
+    void FishTrackPlugin::setUiRoi(const FishTrackParams& params)
+    {
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            box->blockSignals(true);
+        }
+        roiCenterXSpinBox_->setValue(params.roiCenterX);
+        roiCenterYSpinBox_->setValue(params.roiCenterY);
+        roiRadiusSpinBox_->setValue(params.roiRadius);
+        roiLeftSpinBox_->setValue(params.roiLeft);
+        roiTopSpinBox_->setValue(params.roiTop);
+        roiWidthSpinBox_->setValue(params.roiWidth);
+        roiHeightSpinBox_->setValue(params.roiHeight);
+        for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+            box->blockSignals(false);
+        }
+        if (roiTypeComboBox_->currentIndex() != (int)params.roiType) {
+            roiTypeComboBox_->setCurrentIndex((int)params.roiType); // updates the preview
+        }
+        else {
+            updateBgPreview();
+        }
+    }
+
+    bool FishTrackPlugin::handlePreviewMouse(QEvent *event)
+    {
+        QEvent::Type type = event->type();
+        if (type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease) {
+            return false;
+        }
+        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
+        QPointF p;
+        if (modeComboBox_->currentIndex() != 0 || !previewToImage(mouse->pos(), p)) {
+            return false;
+        }
+        FishTrackConfig config;
+        getUiValues(config);
+        FishTrackParams params = config.track;
+        const double tolerance = 8.0 / previewScale(); // 8 pixels on the screen
+        const double w = bgPreviewFullSize_.width, h = bgPreviewFullSize_.height;
+        p.setX(std::max(0.0, std::min(w, p.x())));
+        p.setY(std::max(0.0, std::min(h, p.y())));
+
+        if (type == QEvent::MouseButtonPress) {
+            if (mouse->button() != Qt::LeftButton) {
+                return false;
+            }
+            roiDragPart_ = roiPartAt(params, p, tolerance);
+            if (roiDragPart_ == ROI_DRAG_NONE) {
+                // outside of the ROI: draw a new rectangle (a circle stays a circle)
+                roiDragPart_ = ROI_DRAG_NEW;
+            }
+            roiDragStart_ = p;
+            roiDragStartParams_ = params;
+            return true;
+        }
+
+        if (type == QEvent::MouseMove && roiDragPart_ == ROI_DRAG_NONE) {
+            // cursor shape for what a drag would change
+            int part = roiPartAt(params, p, tolerance);
+            Qt::CursorShape shape = Qt::CrossCursor;
+            if (part == ROI_DRAG_MOVE) shape = Qt::SizeAllCursor;
+            else if (part == ROI_DRAG_RADIUS) shape = Qt::SizeFDiagCursor;
+            else if (part == (ROI_DRAG_LEFT | ROI_DRAG_TOP) || part == (ROI_DRAG_RIGHT | ROI_DRAG_BOTTOM)) shape = Qt::SizeFDiagCursor;
+            else if (part == (ROI_DRAG_RIGHT | ROI_DRAG_TOP) || part == (ROI_DRAG_LEFT | ROI_DRAG_BOTTOM)) shape = Qt::SizeBDiagCursor;
+            else if (part & (ROI_DRAG_LEFT | ROI_DRAG_RIGHT)) shape = Qt::SizeHorCursor;
+            else if (part & (ROI_DRAG_TOP | ROI_DRAG_BOTTOM)) shape = Qt::SizeVerCursor;
+            bgPreviewLabel_->setCursor(shape);
+            return false;
+        }
+
+        if (roiDragPart_ == ROI_DRAG_NONE) {
+            return false;
+        }
+        const FishTrackParams& start = roiDragStartParams_;
+        double dx = p.x() - roiDragStart_.x(), dy = p.y() - roiDragStart_.y();
+        if (roiDragPart_ == ROI_DRAG_NEW) {
+            if (start.roiType == FISH_ROI_CIRCLE) {
+                params.roiCenterX = roiDragStart_.x();
+                params.roiCenterY = roiDragStart_.y();
+                params.roiRadius = std::hypot(dx, dy);
+            }
+            else {
+                params.roiType = FISH_ROI_RECTANGLE;
+                params.roiLeft = std::min(p.x(), roiDragStart_.x());
+                params.roiTop = std::min(p.y(), roiDragStart_.y());
+                params.roiWidth = std::abs(dx);
+                params.roiHeight = std::abs(dy);
+            }
+        }
+        else if (roiDragPart_ == ROI_DRAG_MOVE) {
+            if (start.roiType == FISH_ROI_CIRCLE) {
+                params.roiCenterX = start.roiCenterX + dx;
+                params.roiCenterY = start.roiCenterY + dy;
+            }
+            else {
+                params.roiLeft = std::max(0.0, std::min(w - start.roiWidth, start.roiLeft + dx));
+                params.roiTop = std::max(0.0, std::min(h - start.roiHeight, start.roiTop + dy));
+            }
+        }
+        else if (roiDragPart_ == ROI_DRAG_RADIUS) {
+            params.roiRadius = std::hypot(p.x() - start.roiCenterX, p.y() - start.roiCenterY);
+        }
+        else {
+            double x0 = start.roiLeft, y0 = start.roiTop;
+            double x1 = x0 + start.roiWidth, y1 = y0 + start.roiHeight;
+            if (roiDragPart_ & ROI_DRAG_LEFT) x0 = p.x();
+            if (roiDragPart_ & ROI_DRAG_RIGHT) x1 = p.x();
+            if (roiDragPart_ & ROI_DRAG_TOP) y0 = p.y();
+            if (roiDragPart_ & ROI_DRAG_BOTTOM) y1 = p.y();
+            params.roiLeft = std::min(x0, x1);
+            params.roiTop = std::min(y0, y1);
+            params.roiWidth = std::abs(x1 - x0);
+            params.roiHeight = std::abs(y1 - y0);
+        }
+        // whole pixels
+        params.roiCenterX = std::round(params.roiCenterX);
+        params.roiCenterY = std::round(params.roiCenterY);
+        params.roiRadius = std::round(params.roiRadius);
+        params.roiLeft = std::round(params.roiLeft);
+        params.roiTop = std::round(params.roiTop);
+        params.roiWidth = std::round(params.roiWidth);
+        params.roiHeight = std::round(params.roiHeight);
+        if (type == QEvent::MouseButtonRelease) {
+            roiDragPart_ = ROI_DRAG_NONE;
+            // a click without a drag does not make an empty ROI
+            bool empty = (params.roiType == FISH_ROI_CIRCLE && params.roiRadius < 1.0)
+                || (params.roiType == FISH_ROI_RECTANGLE && (params.roiWidth < 1.0 || params.roiHeight < 1.0));
+            if (empty) {
+                setUiRoi(start);
+                return true;
+            }
+        }
+        setUiRoi(params);
+        return true;
+    }
+
+    // Values of the dialog; values without a widget are left as they are in config
+    void FishTrackPlugin::getUiValues(FishTrackConfig& config)
+    {
+        config.computeBgMode = modeComboBox_->currentIndex() == 1;
+        config.bgImageFilePath = bgImageFilePathLineEdit_->text().trimmed();
+        config.nFramesSkipBgEst = nFramesSkipSpinBox_->value();
+        config.track.algorithm = (FishTrackAlgorithm)algorithmComboBox_->currentData().toInt();
+        config.track.downsampleFactor = downsampleSpinBox_->value();
+        config.track.refineFullRes = refineCheckBox_->isChecked();
+        config.track.fishVsBgMode = (FishVsBgMode)fishVsBgComboBox_->currentData().toInt();
+        config.track.relativeThreshold = relativeThresholdSpinBox_->value();
+        config.track.backgroundThreshold = thresholdSpinBox_->value();
+        config.track.maxCandidates = maxCandidatesSpinBox_->value();
+        config.track.speedScale = speedScaleSpinBox_->value();
+        config.track.maskAdaptFrames = maskAdaptFramesSpinBox_->value();
+        config.track.maskUpdateLikelihood = maskUpdateLikelihoodSpinBox_->value();
+        config.track.minArea = minAreaSpinBox_->value();
+        config.track.mergeCells = mergeCellsSpinBox_->value();
+        config.track.bootstrapMinArea = bootstrapMinAreaSpinBox_->value();
+        config.track.maxArea = maxAreaSpinBox_->value();
+        config.track.shiftTolerance = shiftToleranceSpinBox_->value();
+        config.track.pathTracking = pathTrackingCheckBox_->isChecked();
+        config.track.roiType = (FishRoiType)roiTypeComboBox_->currentIndex();
+        config.track.roiLeft = roiLeftSpinBox_->value();
+        config.track.roiTop = roiTopSpinBox_->value();
+        config.track.roiWidth = roiWidthSpinBox_->value();
+        config.track.roiHeight = roiHeightSpinBox_->value();
+        config.track.bgFadeTime = bgFadeTimeSpinBox_->value();
+        config.track.roiCenterX = roiCenterXSpinBox_->value();
+        config.track.roiCenterY = roiCenterYSpinBox_->value();
+        config.track.roiRadius = roiRadiusSpinBox_->value();
+        config.track.headFromShape = headFromShapeCheckBox_->isChecked();
+        config.showForeground = showForegroundCheckBox_->isChecked();
+        config.cropCamera = cropCameraCheckBox_->isChecked();
+        config.trackFilePath = trackFilePathLineEdit_->text().trimmed();
+        config.originPoints = uiOriginPoints_;
+    }
+
+    void FishTrackPlugin::setUiEnabled()
+    {
+        bool trackMode = modeComboBox_->currentIndex() == 0;
+        bool fullRes = algorithmComboBox_->currentData().toInt() == FISH_ALG_FULL_RES;
+        bool circle = roiTypeComboBox_->currentIndex() == FISH_ROI_CIRCLE;
+        bool rectangle = roiTypeComboBox_->currentIndex() == FISH_ROI_RECTANGLE;
+        nFramesSkipSpinBox_->setEnabled(!trackMode);
+        loadBgButton_->setEnabled(trackMode);
+        algorithmComboBox_->setEnabled(trackMode);
+        downsampleSpinBox_->setEnabled(trackMode && !fullRes);
+        refineCheckBox_->setEnabled(trackMode && !fullRes);
+        fishVsBgComboBox_->setEnabled(trackMode);
+        relativeThresholdSpinBox_->setEnabled(trackMode);
+        thresholdSpinBox_->setEnabled(trackMode);
+        maxCandidatesSpinBox_->setEnabled(trackMode);
+        speedScaleSpinBox_->setEnabled(trackMode);
+        maskAdaptFramesSpinBox_->setEnabled(trackMode);
+        maskUpdateLikelihoodSpinBox_->setEnabled(trackMode);
+        minAreaSpinBox_->setEnabled(trackMode);
+        mergeCellsSpinBox_->setEnabled(trackMode);
+        bootstrapMinAreaSpinBox_->setEnabled(trackMode);
+        maxAreaSpinBox_->setEnabled(trackMode);
+        shiftToleranceSpinBox_->setEnabled(trackMode);
+        pathTrackingCheckBox_->setEnabled(trackMode);
+        roiTypeComboBox_->setEnabled(trackMode);
+        autoFitRoiButton_->setEnabled(trackMode && !bgPreviewPixmap_.isNull());
+        cropCameraCheckBox_->setEnabled(trackMode);
+        bool originPossible = trackMode && (circle || rectangle) && !bgPreviewPixmap_.isNull();
+        if (!originPossible && originPointsButton_->isChecked()) {
+            originPointsButton_->setChecked(false);
+        }
+        originPointsButton_->setEnabled(originPossible);
+        roiCenterXSpinBox_->setEnabled(trackMode && circle);
+        roiCenterYSpinBox_->setEnabled(trackMode && circle);
+        roiRadiusSpinBox_->setEnabled(trackMode && circle);
+        roiLeftSpinBox_->setEnabled(trackMode && rectangle);
+        roiTopSpinBox_->setEnabled(trackMode && rectangle);
+        roiWidthSpinBox_->setEnabled(trackMode && rectangle);
+        roiHeightSpinBox_->setEnabled(trackMode && rectangle);
+        bgFadeTimeSpinBox_->setEnabled(trackMode);
+        headFromShapeCheckBox_->setEnabled(trackMode);
+        showForegroundCheckBox_->setEnabled(trackMode);
+        trackFilePathLineEdit_->setEnabled(trackMode);
+        trackFilePathButton_->setEnabled(trackMode);
+    }
+
+    // Private slots
+    // ------------------------------------------------------------------------
+
+    void FishTrackPlugin::applyPushButtonClicked()
+    {
+        acquireLock();
+        FishTrackConfig config = config_;
+        releaseLock();
+        getUiValues(config);
+        RtnStatus rtnStatus = applyConfig(config);
+        if (!rtnStatus.success) {
+            QMessageBox::critical(this, QString("Fish Track Settings"), rtnStatus.message);
+        }
+    }
+
+    void FishTrackPlugin::donePushButtonClicked()
+    {
+        applyPushButtonClicked();
+        close();
+    }
+
+    void FishTrackPlugin::cancelPushButtonClicked()
+    {
+        close();
+    }
+
+    void FishTrackPlugin::loadBgPushButtonClicked()
+    {
+        acquireLock();
+        FishTrackConfig config = config_;
+        releaseLock();
+        getUiValues(config);
+        RtnStatus rtnStatus = applyConfig(config, true);
+        if (!rtnStatus.success) {
+            QMessageBox::critical(this, QString("Error loading background image"), rtnStatus.message);
+        }
+    }
+
+    void FishTrackPlugin::bgImageFilePathButtonClicked()
+    {
+        QString dir = QFileInfo(bgImageFilePathLineEdit_->text()).absolutePath();
+        // the file is written in "compute background" mode, so it need not exist
+        QString path = QFileDialog::getSaveFileName(this, "Select Background Image File", dir,
+                "Image Files (*.png *.jpg *.bmp)", NULL, QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty()) {
+            bgImageFilePathLineEdit_->setText(path);
+        }
+    }
+
+    void FishTrackPlugin::trackFilePathButtonClicked()
+    {
+        QString dir = QFileInfo(trackFilePathLineEdit_->text()).absolutePath();
+        QString path = QFileDialog::getSaveFileName(this, "Select Track File", dir, "JSON Files (*.json)");
+        if (!path.isEmpty()) {
+            trackFilePathLineEdit_->setText(path);
+        }
+    }
+
+    void FishTrackPlugin::uiSelectionChanged()
+    {
+        setUiEnabled();
+        updateOriginLabel();
+        updateBgPreview();
+    }
+
+    void FishTrackPlugin::roiValuesChanged()
+    {
+        updateBgPreview();
+    }
+
+    // Guess the ROI from the background image; a circle ROI becomes the largest
+    // circle in the rectangle found, any other becomes that rectangle
+    void FishTrackPlugin::autoFitRoiButtonClicked()
+    {
+        acquireLock();
+        cv::Mat bgImage = bgImage_;
+        releaseLock();
+        if (bgImage.empty()) {
+            QMessageBox::information(this, QString("Auto-fit ROI"), QString("Load a background image first."));
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        cv::Rect fit = autoFitRoi(bgImage);
+        QApplication::restoreOverrideCursor();
+        if (fit.empty()) {
+            QMessageBox::information(this, QString("Auto-fit ROI"),
+                    QString("No lit area found in the background image. Draw the ROI on the image instead."));
+            return;
+        }
+        FishTrackConfig config;
+        getUiValues(config);
+        FishTrackParams params = config.track;
+        if (params.roiType == FISH_ROI_CIRCLE) {
+            params.roiCenterX = fit.x + fit.width / 2.0;
+            params.roiCenterY = fit.y + fit.height / 2.0;
+            params.roiRadius = std::min(fit.width, fit.height) / 2.0;
+        }
+        else {
+            params.roiType = FISH_ROI_RECTANGLE;
+            params.roiLeft = fit.x;
+            params.roiTop = fit.y;
+            params.roiWidth = fit.width;
+            params.roiHeight = fit.height;
+        }
+        setUiRoi(params);
+        printf("FishTrack: auto-fit ROI %d, %d, %d x %d (applied with Apply or Done)\n", fit.x, fit.y, fit.width, fit.height);
+        fflush(stdout);
+    }
+
+    void FishTrackPlugin::updateStatsLabel()
+    {
+        if (!isVisible()) {
+            return;
+        }
+        if (!tryLock(PREVIEW_LOCK_TRY_MS)) {
+            return;
+        }
+        FishTrackStats stats = stats_;
+        bool ready = tracker_.isReady();
+        bool openCLFallback = tracker_.usedOpenCLFallback();
+        cv::Size size = tracker_.getImageSize();
+        releaseLock();
+        QString text;
+        if (!ready) {
+            text = QString("no background image");
+        }
+        else if (stats.framesProcessed == 0) {
+            text = QString("background image %1 x %2").arg(size.width).arg(size.height);
+        }
+        else {
+            text = QString("%1 ms per frame (max %2), %3 of %4 frames skipped")
+                .arg(stats.sumMs / stats.framesProcessed, 0, 'f', 2).arg(stats.maxMs, 0, 'f', 2)
+                .arg(stats.framesSkipped).arg(stats.framesReceived);
+            if (openCLFallback) {
+                text += QString(", no OpenCL device: subsample used");
+            }
+        }
+        statsLabel_->setText(text);
+    }
+}

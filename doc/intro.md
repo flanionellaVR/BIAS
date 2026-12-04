@@ -40,6 +40,9 @@ BIAS’s plugin system enables the deveolopment of custom machine vision applica
 
 ![Example plugin windows in BIAS](../images/grab_detector_live_plot.png)
 
+- [Fish Track plugin: user guide](fishtrack_plugin.md)
+- [Fish Track plugin: developer guide](dev/fishtrack_plugin.md)
+
 
 ## Backends
 

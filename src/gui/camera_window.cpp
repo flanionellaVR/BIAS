@@ -40,6 +40,7 @@
 #include <QSignalMapper>
 #include <QFile>
 #include <QApplication>
+#include <QStyle>
 #include <QtDebug>
 
 // Added for qt5 build
@@ -59,6 +60,7 @@
 #include "stampede_plugin.hpp"
 #include "grab_detector_plugin.hpp"
 #include "flytrack_plugin.hpp"
+#include "fishtrack_plugin.hpp"
 // -------------------------------------
 
 namespace bias
@@ -474,6 +476,7 @@ namespace bias
             QPointer<BiasPlugin> currentPluginPtr = getCurrentPlugin(); 
             if (!currentPluginPtr.isNull())
             {
+                applyPluginCameraCrop(currentPluginPtr);
                 currentPluginPtr -> setFileAutoNamingString(autoNamingString);
                 currentPluginPtr -> setFileVersionNumber(versionNumber);
                 currentPluginPtr -> reset();
@@ -692,6 +695,7 @@ namespace bias
                 currentPluginPtr -> stop();
             }
         }
+        restorePluginCameraCrop();
 
         // Update data GUI information
         startButtonPtr_ -> setText(QString("Start"));
@@ -716,6 +720,169 @@ namespace bias
         rtnStatus.success = true;
         rtnStatus.message = QString("");
         return rtnStatus;
+    }
+
+
+    // Crop the camera to the part of the image the plugin asks for, so that the
+    // camera sends (and everything after it handles) fewer pixels. If the camera ran
+    // at its highest frame rate, it runs at the new, higher maximum while cropped.
+    // Logged videos are cropped as well. Undone by restorePluginCameraCrop().
+    void CameraWindow::applyPluginCameraCrop(QPointer<BiasPlugin> pluginPtr)
+    {
+        pluginCropActive_ = false;
+        pluginCropFrameRateChanged_ = false;
+        if (cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                Format7Settings now = cameraPtr_ -> getFormat7Settings();
+                Format7Info nowInfo = cameraPtr_ -> getFormat7Info(now.mode);
+                pluginPtr -> setCameraImageArea(QRect(now.offsetX, now.offsetY, now.width, now.height),
+                        QSize(nowInfo.maxWidth, nowInfo.maxHeight));
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not read the camera image area for the plugin: %s\n", runtimeError.what());
+            }
+            cameraPtr_ -> releaseLock();
+        }
+        QRect request = pluginPtr -> getCameraCropRequest();
+        QRect crop;
+        if (!request.isEmpty() && cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                Format7Settings orig = cameraPtr_ -> getFormat7Settings();
+                Format7Info info = cameraPtr_ -> getFormat7Info(orig.mode);
+                QRect frame(0, 0, orig.width, orig.height);
+                request = request & frame;
+                // offsets rounded down, sizes rounded up to the camera's steps
+                unsigned int hStep = std::max(1u, info.offsetHStepSize);
+                unsigned int vStep = std::max(1u, info.offsetVStepSize);
+                unsigned int wStep = std::max(1u, info.imageHStepSize);
+                unsigned int hgtStep = std::max(1u, info.imageVStepSize);
+                unsigned int x0 = orig.offsetX + request.x();
+                unsigned int y0 = orig.offsetY + request.y();
+                unsigned int x1 = orig.offsetX + request.x() + request.width();
+                unsigned int y1 = orig.offsetY + request.y() + request.height();
+                x0 -= x0 % hStep;
+                y0 -= y0 % vStep;
+                unsigned int width = ((x1 - x0 + wStep - 1) / wStep) * wStep;
+                unsigned int height = ((y1 - y0 + hgtStep - 1) / hgtStep) * hgtStep;
+                width = std::min(width, info.maxWidth - x0);
+                height = std::min(height, info.maxHeight - y0);
+                width -= width % wStep;
+                height -= height % hgtStep;
+
+                Format7Settings cropped = orig;
+                cropped.offsetX = x0;
+                cropped.offsetY = y0;
+                cropped.width = width;
+                cropped.height = height;
+                bool smaller = width < orig.width || height < orig.height;
+                if (smaller && width > 0 && height > 0 && cameraPtr_ -> validateFormat7Settings(cropped))
+                {
+                    PropertyInfo rateInfo = cameraPtr_ -> getPropertyInfo(PROPERTY_TYPE_FRAME_RATE);
+                    Property rate = cameraPtr_ -> getProperty(PROPERTY_TYPE_FRAME_RATE);
+                    cameraPtr_ -> setFormat7Configuration(cropped, format7PercentSpeed_);
+                    pluginCropOrigSettings_ = orig;
+                    pluginCropActive_ = true;
+                    crop = QRect(x0 - orig.offsetX, y0 - orig.offsetY, width, height);
+                    printf("Camera cropped for the plugin to %u x %u at (%u, %u)\n", width, height, x0, y0);
+
+                    bool atMaximum = rateInfo.present && rate.absoluteControl
+                        && rate.absoluteValue >= 0.99f * rateInfo.maxAbsoluteValue;
+                    if (atMaximum)
+                    {
+                        PropertyInfo newRateInfo = cameraPtr_ -> getPropertyInfo(PROPERTY_TYPE_FRAME_RATE);
+                        if (newRateInfo.maxAbsoluteValue > rate.absoluteValue)
+                        {
+                            Property faster = rate;
+                            faster.absoluteValue = newRateInfo.maxAbsoluteValue;
+                            cameraPtr_ -> setProperty(faster);
+                            pluginCropOrigFrameRate_ = rate;
+                            pluginCropFrameRateChanged_ = true;
+                            printf("Frame rate raised from %.1f to %.1f fps while cropped\n",
+                                    rate.absoluteValue, newRateInfo.maxAbsoluteValue);
+                        }
+                    }
+                    fflush(stdout);
+                }
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not crop the camera for the plugin: %s\n", runtimeError.what());
+            }
+            cameraPtr_ -> releaseLock();
+        }
+        pluginPtr -> setCameraCrop(crop);
+    }
+
+
+    void CameraWindow::restorePluginCameraCrop()
+    {
+        if (!pluginCropActive_)
+        {
+            return;
+        }
+        if (cameraPtr_ -> tryLock(CAMERA_LOCK_TRY_DT))
+        {
+            try
+            {
+                cameraPtr_ -> setFormat7Configuration(pluginCropOrigSettings_, format7PercentSpeed_);
+                if (pluginCropFrameRateChanged_)
+                {
+                    cameraPtr_ -> setProperty(pluginCropOrigFrameRate_);
+                }
+                pluginCropActive_ = false;
+                pluginCropFrameRateChanged_ = false;
+            }
+            catch (RuntimeError &runtimeError)
+            {
+                fprintf(stderr, "Could not undo the camera crop of the plugin: %s\n", runtimeError.what());
+            }
+
+            // One whole image, so that the previews show the whole camera image with
+            // the ROI on it, not the last cropped frame
+            cv::Mat still;
+            if (!pluginCropActive_)
+            {
+                try
+                {
+                    cameraPtr_ -> startCapture();
+                    for (int attempt = 0; attempt < 10 && still.empty(); attempt++)
+                    {
+                        still = cameraPtr_ -> grabImage();
+                    }
+                    cameraPtr_ -> stopCapture();
+                }
+                catch (RuntimeError &runtimeError)
+                {
+                    fprintf(stderr, "Could not take a whole camera image after the capture: %s\n", runtimeError.what());
+                    try { cameraPtr_ -> stopCapture(); } catch (RuntimeError &) {}
+                }
+            }
+            cameraPtr_ -> releaseLock();
+
+            if (!still.empty())
+            {
+                QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+                if (!pluginPtr.isNull())
+                {
+                    pluginPtr -> showStillImage(still);
+                }
+                QImage img = matToQImage(still);
+                if (!img.isNull())
+                {
+                    previewPixmapOriginal_ = QPixmap::fromImage(img);
+                    haveImagePixmap_ = true;
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "Could not undo the camera crop of the plugin: camera busy\n");
+        }
     }
 
 
@@ -1892,7 +2059,8 @@ namespace bias
                 }
 
                 // Update status message
-                QString statusMsg = QString().sprintf("%dx%d", imgSize.width, imgSize.height);
+                QString statusMsg = QString().sprintf("frame %lu,  ", frameCount_);
+                statusMsg += QString().sprintf("%dx%d", imgSize.width, imgSize.height);
                 statusMsg += QString().sprintf(",  %1.1f fps", framesPerSec_);
                 if ((logging_) && (!imageLoggerPtr_.isNull()))
                 {
@@ -1900,6 +2068,10 @@ namespace bias
                     unsigned int logQueueSize = imageLoggerPtr_ -> getLogQueueSize();
                     imageLoggerPtr_ -> releaseLock();
                     statusMsg += QString(",  log queue size = %1").arg(logQueueSize);
+                }
+                if (skippedFramesWarning_)
+                {
+                    statusMsg += QString(",  LOGGING QUEUE OVERFLOW - frames were not saved");
                 }
                 updateStatusLabel(statusMsg);
 
@@ -2720,6 +2892,7 @@ namespace bias
         //pluginMap_[StampedePlugin::PLUGIN_NAME] = new StampedePlugin(this);
         pluginMap_[GrabDetectorPlugin::PLUGIN_NAME] = new GrabDetectorPlugin(pluginImageLabelPtr_,this);
         pluginMap_[FlyTrackPlugin::PLUGIN_NAME] = new FlyTrackPlugin(this);
+        pluginMap_[FishTrackPlugin::PLUGIN_NAME] = new FishTrackPlugin(this);
         // -------------------------------------------------------------------------------
 
         setupStatusLabel();
@@ -2822,6 +2995,9 @@ namespace bias
 
     void CameraWindow::connectWidgets()
     {
+        connect(pluginImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(pluginHoverChanged()));
+        connect(pluginImageLabelPtr_, SIGNAL(wheelTurned(int)), this, SLOT(pluginWheelTurned(int)));
+
         connect(
                 startButtonPtr_, 
                 SIGNAL(clicked()), 
@@ -3508,25 +3684,105 @@ namespace bias
             }
         }
 
-        // Add frame count
-        if (haveImagePixmap_ && addFrameCount && (frameCount_ > 0))
+        // The frame count and the skipped frame warning are in the status line below
+        // the image (see updateStatusLabel), not drawn over it
+        if (imageLabelPtr == pluginImageLabelPtr_)
         {
-            QPainter painter(&pixmapScaled);
-            QString msg;  
-            msg.sprintf("%lu",frameCount_);
-            painter.setPen(QColor(0,220,0));
-            painter.drawText(5,12, msg);
-        }
-
-        // Display skipped frame warning
-        if (skippedFramesWarning_)
-        {
-            QPainter painter(&pixmapScaled);
-            QString msg("Logging queue overflow - skipped frames");  
-            painter.setPen(QColor(255,0,0));
-            painter.drawText(5,pixmapScaled.size().height()- 12, msg);
+            drawPluginZoom(pixmapScaled, scaleFactor);
         }
         imageLabelPtr -> setPixmap(pixmapScaled);
+    }
+
+
+    // While the mouse is over the video of the plugin preview: the camera pixels around
+    // it, each at least one screen pixel (drawn after the preview is scaled, so they are
+    // not scaled again), with a small crosshair and the pixel coordinates. The centre of
+    // the zoom is on the line from the mouse to the centre of the video, the mouse at
+    // least ZOOM_MOUSE_GAP pixels outside of it.
+    void CameraWindow::drawPluginZoom(QPixmap &pixmapShown, float scaleFactor)
+    {
+        const int ZOOM_SIZE = 240;       // screen pixels
+        const int ZOOM_MAGNIFICATION = qMax(1, pluginZoomMagnification_); // screen pixels per camera pixel (mouse wheel)
+        const int ZOOM_MOUSE_GAP = 30;
+        ImageLabel *label = pluginImageLabelPtr_;
+        QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+        if (pluginPtr.isNull() || !label -> isHovering() || scaleFactor <= 0.0f || pixmapShown.isNull())
+        {
+            return;
+        }
+        QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(label -> alignment()),
+                pixmapShown.size(), label -> contentsRect());
+        QPointF mouse = label -> getHoverPos() - shownRect.topLeft();
+        cv::Mat pixels;
+        QPoint cameraPos;
+        QSize videoSize;
+        if (!pluginPtr -> getPreviewZoom(mouse / scaleFactor, ZOOM_SIZE / ZOOM_MAGNIFICATION, pixels, cameraPos, videoSize)
+                || pixels.empty() || pixels.type() != CV_8UC1)
+        {
+            return;
+        }
+        QSize video(qRound(videoSize.width()*scaleFactor), qRound(videoSize.height()*scaleFactor));
+        int size = pixels.cols * ZOOM_MAGNIFICATION;
+        if (size > qMin(video.width(), video.height()))
+        {
+            return;
+        }
+        QImage gray(pixels.data, pixels.cols, pixels.rows, (int)pixels.step, QImage::Format_Grayscale8);
+        QImage zoom = gray.scaled(size, size, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_RGB888);
+        {
+            QPainter painter(&zoom);
+            // around the camera pixel under the mouse (the centre one), however large it is drawn
+            const int c = (pixels.cols/2)*ZOOM_MAGNIFICATION + ZOOM_MAGNIFICATION/2;
+            const int arm = 6, gap = 2 + ZOOM_MAGNIFICATION/2;
+            painter.setPen(QColor(0,255,0));
+            painter.drawLine(c - gap - arm, c, c - gap, c);
+            painter.drawLine(c + gap, c, c + gap + arm, c);
+            painter.drawLine(c, c - gap - arm, c, c - gap);
+            painter.drawLine(c, c + gap, c, c + gap + arm);
+            painter.setPen(QColor(255,255,0));
+            painter.drawRect(0, 0, size - 1, size - 1);
+            painter.drawText(4, size - 6, QString("(%1, %2)  %3x").arg(cameraPos.x()).arg(cameraPos.y()).arg(ZOOM_MAGNIFICATION));
+        }
+        // centre on the line to the centre of the video; from the centre of the square to
+        // its edge along that line is size/2 straight across, up to size/sqrt(2) diagonally
+        double dx = video.width()/2.0 - mouse.x();
+        double dy = video.height()/2.0 - mouse.y();
+        double length = std::hypot(dx, dy);
+        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
+        double toEdge = size/2.0/qMax(std::abs(dx), std::abs(dy))*length;
+        double distance = toEdge + ZOOM_MOUSE_GAP;
+        int x = qRound(mouse.x() + dx/length*distance - size/2.0);
+        int y = qRound(mouse.y() + dy/length*distance - size/2.0);
+        x = qMax(0, qMin(video.width() - size, x));
+        y = qMax(0, qMin(video.height() - size, y));
+        QPainter painter(&pixmapShown);
+        painter.drawImage(x, y, zoom);
+    }
+
+
+    void CameraWindow::pluginWheelTurned(int steps)
+    {
+        // each step doubles or halves the magnification: 1, 2, 4, 8, 16
+        int magnification = pluginZoomMagnification_;
+        for (int i = 0; i < qAbs(steps); i++)
+        {
+            magnification = steps > 0 ? qMin(16, magnification*2) : qMax(1, magnification/2);
+        }
+        if (magnification != pluginZoomMagnification_)
+        {
+            pluginZoomMagnification_ = magnification;
+            pluginHoverChanged();
+        }
+    }
+
+
+    void CameraWindow::pluginHoverChanged()
+    {
+        // redraw with the zoom (see drawPluginZoom); while capturing every frame does
+        if (!capturing_ && tabWidgetPtr_ -> currentWidget() == pluginPreviewTabPtr_)
+        {
+            updateImageLabel(pluginImageLabelPtr_, pluginPixmapOriginal_, true, false, false, false);
+        }
     }
 
 
