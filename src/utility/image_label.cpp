@@ -2,6 +2,7 @@
 #include "camera_facade.hpp"
 #include <QtDebug>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPointer>
 #include <QPixmap>
 #include <QApplication>
@@ -197,6 +198,20 @@ namespace bias
             }
             boxInProgress_ = false;
         }
+    }
+
+
+    void ImageLabel::wheelEvent(QWheelEvent *event)
+    {
+        int steps = event -> angleDelta().y() / 120;
+        // only where something uses it; elsewhere the wheel goes to the parent as before
+        if (steps != 0 && receivers(SIGNAL(wheelTurned(int))) > 0)
+        {
+            emit wheelTurned(steps);
+            event -> accept();
+            return;
+        }
+        QLabel::wheelEvent(event);
     }
 
 

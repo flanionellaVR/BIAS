@@ -5,6 +5,7 @@
 #include <QLabel>
 
 class QMouseEvent;
+class QWheelEvent;
 class QRect;
 
 namespace bias
@@ -42,6 +43,7 @@ namespace bias
 
             void selectBoxChanged(QRect box);
             void hoverChanged();
+            void wheelTurned(int steps); // steps of the mouse wheel, + away from the user
 
         protected:
 
@@ -65,6 +67,7 @@ namespace bias
             void mouseReleaseEvent(QMouseEvent *event);
             void mouseMoveEvent(QMouseEvent *event);
             void leaveEvent(QEvent *event);
+            void wheelEvent(QWheelEvent *event);
 
     };
 }

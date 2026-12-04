@@ -2996,6 +2996,7 @@ namespace bias
     void CameraWindow::connectWidgets()
     {
         connect(pluginImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(pluginHoverChanged()));
+        connect(pluginImageLabelPtr_, SIGNAL(wheelTurned(int)), this, SLOT(pluginWheelTurned(int)));
 
         connect(
                 startButtonPtr_, 
@@ -3701,7 +3702,7 @@ namespace bias
     void CameraWindow::drawPluginZoom(QPixmap &pixmapShown, float scaleFactor)
     {
         const int ZOOM_SIZE = 240;       // screen pixels
-        const int ZOOM_MAGNIFICATION = 1; // screen pixels per camera pixel, at least 1
+        const int ZOOM_MAGNIFICATION = qMax(1, pluginZoomMagnification_); // screen pixels per camera pixel (mouse wheel)
         const int ZOOM_MOUSE_GAP = 30;
         ImageLabel *label = pluginImageLabelPtr_;
         QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
@@ -3730,8 +3731,9 @@ namespace bias
         QImage zoom = gray.scaled(size, size, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_RGB888);
         {
             QPainter painter(&zoom);
-            const int c = size/2;
-            const int arm = 6, gap = 2;
+            // around the camera pixel under the mouse (the centre one), however large it is drawn
+            const int c = (pixels.cols/2)*ZOOM_MAGNIFICATION + ZOOM_MAGNIFICATION/2;
+            const int arm = 6, gap = 2 + ZOOM_MAGNIFICATION/2;
             painter.setPen(QColor(0,255,0));
             painter.drawLine(c - gap - arm, c, c - gap, c);
             painter.drawLine(c + gap, c, c + gap + arm, c);
@@ -3739,7 +3741,7 @@ namespace bias
             painter.drawLine(c, c + gap, c, c + gap + arm);
             painter.setPen(QColor(255,255,0));
             painter.drawRect(0, 0, size - 1, size - 1);
-            painter.drawText(4, size - 6, QString("(%1, %2)").arg(cameraPos.x()).arg(cameraPos.y()));
+            painter.drawText(4, size - 6, QString("(%1, %2)  %3x").arg(cameraPos.x()).arg(cameraPos.y()).arg(ZOOM_MAGNIFICATION));
         }
         // centre on the line to the centre of the video; from the centre of the square to
         // its edge along that line is size/2 straight across, up to size/sqrt(2) diagonally
@@ -3755,6 +3757,22 @@ namespace bias
         y = qMax(0, qMin(video.height() - size, y));
         QPainter painter(&pixmapShown);
         painter.drawImage(x, y, zoom);
+    }
+
+
+    void CameraWindow::pluginWheelTurned(int steps)
+    {
+        // each step doubles or halves the magnification: 1, 2, 4, 8, 16
+        int magnification = pluginZoomMagnification_;
+        for (int i = 0; i < qAbs(steps); i++)
+        {
+            magnification = steps > 0 ? qMin(16, magnification*2) : qMax(1, magnification/2);
+        }
+        if (magnification != pluginZoomMagnification_)
+        {
+            pluginZoomMagnification_ = magnification;
+            pluginHoverChanged();
+        }
     }
 
 

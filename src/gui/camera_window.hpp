@@ -167,6 +167,8 @@ namespace bias
 
             // The mouse moved over the plugin preview: redraw it with the zoom (drawPluginZoom)
             void pluginHoverChanged();
+            // The mouse wheel over the plugin preview: zoom in or out
+            void pluginWheelTurned(int steps);
 
             // Start timer on first frame
             void startCaptureDurationTimer();
@@ -238,6 +240,7 @@ namespace bias
 
             bool connected_;
             bool capturing_;
+            int pluginZoomMagnification_ = 1; // screen pixels per camera pixel in the plugin preview zoom, 1 to 16
             bool haveImagePixmap_;
             bool logging_;
             bool flipVert_;
