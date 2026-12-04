@@ -602,7 +602,6 @@ namespace bias
     // The scale goes to the 99th percentile of the speeds shown. lock is held by the caller.
     void FishTrackPlugin::drawSpeedPlot(cv::Mat& panel, cv::Rect place)
     {
-        const int font = cv::FONT_HERSHEY_SIMPLEX;
         cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
         cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
         if (motion_.empty()) {
@@ -611,12 +610,23 @@ namespace bias
         const double now = motion_.back().time;
         std::vector<std::vector<float>> columns(place.width);
         std::vector<float> all;
+        // smoothed: the mean over a sliding window of the last SMOOTH frames with a speed
+        const size_t SMOOTH = 10;
+        std::deque<float> window;
+        double windowSum = 0.0;
         for (const MotionSample& m : motion_) {
             if (m.speed < 0.0f) continue;
+            window.push_back(m.speed);
+            windowSum += m.speed;
+            if (window.size() > SMOOTH) {
+                windowSum -= window.front();
+                window.pop_front();
+            }
+            float smoothed = (float)(windowSum / window.size());
             int column = (int)((1.0 - (now - m.time) / MOTION_PLOT_SECONDS) * (place.width - 1));
             if (column < 0 || column >= place.width) continue;
-            columns[column].push_back(m.speed);
-            all.push_back(m.speed);
+            columns[column].push_back(smoothed);
+            all.push_back(smoothed);
         }
         if (all.empty()) {
             return;
@@ -638,11 +648,6 @@ namespace bias
             else cv::circle(panel, p, 0, cv::Scalar(0, 255, 0), 1);
             last = p;
         }
-        cv::putText(panel, QString("%1 px/s").arg(top, 0, 'f', 0).toStdString(), cv::Point(place.x + 4, place.y + 14),
-                font, 0.4, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
-        cv::putText(panel, "-5 min", cv::Point(place.x + 4, place.y + place.height - 4), font, 0.4, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
-        cv::putText(panel, "now", cv::Point(place.x + place.width - 30, place.y + place.height - 4), font, 0.4,
-                cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
     }
 
     // A rose of the directions the head pointed to over the last MOTION_PLOT_SECONDS,
@@ -693,17 +698,20 @@ namespace bias
         const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
         int insetWidth = std::max(cols * 2, preview.cols / 5);
         cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
-        const int panelWidth = 2 * insetSize.width + 3 * margin;
-        // below the text: the speed over the last 5 min, and next to it a rose of the directions
+        // On the left, one below the other, each under its label: the mask, the live fish
+        // and the speed over the last 5 min, all of the same size. On the right a square
+        // rose of the directions, as high as the three together. The text below.
         const bool plots = !config_.computeBgMode && tracker_.isReady();
-        const int plotHeight = plots ? insetSize.width : 0;
-        int panelHeight = std::max(preview.rows, margin + labelHeight + insetSize.height + 2 * margin
-                + lineHeight * ((int)lines.size() + 2) // +2: the room above the headings
-                + (plots ? plotHeight + labelHeight + 2 * margin : 0));
-        cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
         cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
-        cv::Rect fishPlace(2 * margin + insetSize.width, margin + labelHeight, insetSize.width, insetSize.height);
-        int y = fishPlace.br().y + 2 * margin + 10;
+        cv::Rect fishPlace(margin, maskPlace.br().y + labelHeight, insetSize.width, insetSize.height);
+        cv::Rect speedPlace(margin, fishPlace.br().y + labelHeight, insetSize.width, insetSize.height);
+        const int roseSide = speedPlace.br().y - maskPlace.y;
+        cv::Rect rosePlace(2 * margin + insetSize.width, maskPlace.y, roseSide, roseSide);
+        const int panelWidth = rosePlace.br().x + margin;
+        const int textTop = speedPlace.br().y + 2 * margin + 10;
+        int panelHeight = std::max(preview.rows, textTop + lineHeight * ((int)lines.size() + 2)); // +2: the room above the headings
+        cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
+        int y = textTop;
         // A line without a tab is drawn as it is (a heading); one with tabs in columns,
         // indented under the heading, each column as wide as its widest entry.
         const int font = cv::FONT_HERSHEY_SIMPLEX;
@@ -721,7 +729,7 @@ namespace bias
         for (const QString& line : lines) {
             QStringList parts = line.split('\t');
             if (parts.size() == 1) {
-                if (y > fishPlace.br().y + 2 * margin + 10) y += lineHeight / 3; // room above a heading
+                if (y > textTop) y += lineHeight / 3; // room above a heading
                 cv::putText(panel, line.toStdString(), cv::Point(margin, y), font, fontScale,
                         cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
             }
@@ -736,13 +744,12 @@ namespace bias
             y += lineHeight;
         }
         if (plots) {
-            y += margin;
-            cv::putText(panel, "speed, last 5 min", cv::Point(margin, y), font, fontScale, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-            cv::putText(panel, "direction, last 5 min", cv::Point(2 * margin + insetSize.width, y), font, fontScale,
+            drawSpeedPlot(panel, speedPlace);
+            drawDirectionRose(panel, rosePlace);
+            cv::putText(panel, "speed, last 5 min", cv::Point(speedPlace.x, speedPlace.y - labelHeight + 14), font, fontScale,
                     cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-            y += labelHeight / 2;
-            drawSpeedPlot(panel, cv::Rect(margin, y, insetSize.width, plotHeight));
-            drawDirectionRose(panel, cv::Rect(2 * margin + insetSize.width, y, insetSize.width, plotHeight));
+            cv::putText(panel, "direction, last 5 min", cv::Point(rosePlace.x, margin + 14), font, fontScale,
+                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
         }
         cv::Mat video = preview;
         if (panel.rows > preview.rows) {
@@ -814,7 +821,7 @@ namespace bias
         cv::rectangle(panel, fishPlace, cv::Scalar(0, 255, 255), 1);
         cv::putText(panel, maskLabel.toStdString(), cv::Point(maskPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                 cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-        cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
+        cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, fishPlace.y - labelHeight + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
                 cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
         cv::Mat both;
         cv::hconcat(video, panel, both);
