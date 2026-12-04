@@ -114,6 +114,13 @@ namespace bias
             std::vector<unsigned long> msHistogram_ = std::vector<unsigned long>(20000, 0);
             std::vector<unsigned long> areaHistogram_ = std::vector<unsigned long>(50000, 0);
             double maxArea_ = 0.0;
+            // speed of the fish between two consecutive tracked frames that both have it,
+            // in steps of 1 px/s; -1: not known for the current frame
+            std::vector<unsigned long> speedHistogram_ = std::vector<unsigned long>(20000, 0);
+            double maxSpeed_ = 0.0;
+            double speed_ = -1.0;
+            bool havePrevFish_ = false;
+            double prevFishX_ = 0.0, prevFishY_ = 0.0, prevFishTime_ = 0.0;
             bool haveFrame_;
             bool warnedNotReady_;
             bool firstLogEntry_;

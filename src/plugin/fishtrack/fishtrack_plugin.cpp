@@ -219,6 +219,10 @@ namespace bias
         std::fill(msHistogram_.begin(), msHistogram_.end(), 0);
         std::fill(areaHistogram_.begin(), areaHistogram_.end(), 0);
         maxArea_ = 0.0;
+        std::fill(speedHistogram_.begin(), speedHistogram_.end(), 0);
+        maxSpeed_ = 0.0;
+        speed_ = -1.0;
+        havePrevFish_ = false;
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
@@ -533,6 +537,7 @@ namespace bias
             }
             else if (ell.found) {
                 lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
+                lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
                 lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
             }
             else {
@@ -542,6 +547,12 @@ namespace bias
             lines << QString("area median\t%1").arg(areaText(quantile(areaHistogram_, 0.5)));
             lines << QString("area 95th percentile\t%1").arg(areaText(quantile(areaHistogram_, 0.95)));
             lines << QString("area max\t%1").arg(stats_.framesFound > 0 ? areaText(maxArea_) : QString("-"));
+            auto speedText = [](double v) { return v >= 0.0 ? QString("%1 px/s").arg(v, 0, 'f', 0) : QString("-"); };
+            double speedMedian = quantile(speedHistogram_, 0.5);
+            lines << QString("velocity now\t%1").arg(showingStill_ ? QString("-") : speedText(speed_));
+            lines << QString("velocity median\t%1").arg(speedText(speedMedian));
+            lines << QString("velocity 95th percentile\t%1").arg(speedText(quantile(speedHistogram_, 0.95)));
+            lines << QString("velocity max\t%1").arg(speedMedian >= 0.0 ? speedText(maxSpeed_) : QString("-"));
             if (tracker_.getRelearnCount() > 0) {
                 lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
             }
@@ -937,6 +948,21 @@ namespace bias
             stats_.framesFound++;
             areaHistogram_[std::min(areaHistogram_.size() - 1, (size_t)std::max(0.0, result.ellipse.area))]++;
             maxArea_ = std::max(maxArea_, result.ellipse.area);
+            double dt = result.captureTime - prevFishTime_;
+            speed_ = -1.0;
+            if (havePrevFish_ && dt > 0.0) {
+                speed_ = std::hypot(result.ellipse.x - prevFishX_, result.ellipse.y - prevFishY_) / dt;
+                speedHistogram_[std::min(speedHistogram_.size() - 1, (size_t)speed_)]++;
+                maxSpeed_ = std::max(maxSpeed_, speed_);
+            }
+            havePrevFish_ = true;
+            prevFishX_ = result.ellipse.x;
+            prevFishY_ = result.ellipse.y;
+            prevFishTime_ = result.captureTime;
+        }
+        else {
+            havePrevFish_ = false;
+            speed_ = -1.0;
         }
         // for the share of the last 10 s and 60 s; frames skipped count as not found
         recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});
