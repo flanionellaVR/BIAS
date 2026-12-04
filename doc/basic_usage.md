@@ -264,6 +264,16 @@ The plugin list is shown at the bottom of the plugin menu - separated from the r
 
 ![Plugin list in BIAS](../images/bias_plugins_list.png)
 
+### Plugin image queue
+
+BIAS queues the camera images for the active plugin. The queue holds at most 500 images. If the plugin does not keep up with the camera, BIAS drops the oldest images and prints once to the console: `Plugin does not keep up with the camera: image queue is full (500 frames), dropping the oldest frames`. A full queue of 8-bit images uses about 500 × width × height bytes, for example about 10 GB at 4504 × 4504.
+
+### FlyTrack with large images
+
+- When capture stops in compute background mode and no background image file is set, FlyTrack asks for a file (png, jpg or bmp). If the image cannot be saved, a message box says so. FlyTrack uses the computed background for tracking either way, until BIAS closes.
+- The preview image keeps its aspect ratio and is scaled again when the settings dialog changes size. Previews larger than 2048 pixels on a side are scaled down first.
+- Tracking at 4504 × 4504 is still slower than the camera frame rate. Expect dropped images (see above).
+
 ## Help
 
 The help menu provides link to various help resources.
