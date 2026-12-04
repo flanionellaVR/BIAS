@@ -49,3 +49,7 @@ BIAS support to different backends for accessing the cameras
 - libdc1394 http://damien.douxchamps.net/ieee1394/libdc1394/
 
 Note, BIAS can only use one backend at a time and the software must be compiled for use with the backend.
+
+## Developer documentation
+
+- [FlyTrack with large images](dev/flytrack_large_images.md)

@@ -16,12 +16,6 @@
     <verstretch>0</verstretch>
    </sizepolicy>
   </property>
-  <property name="minimumSize">
-   <size>
-    <width>907</width>
-    <height>472</height>
-   </size>
-  </property>
   <property name="windowTitle">
    <string>Fly Track Settings</string>
   </property>
@@ -42,7 +36,7 @@
        <property name="minimumSize">
         <size>
          <width>500</width>
-         <height>500</height>
+         <height>0</height>
         </size>
        </property>
        <property name="maximumSize">

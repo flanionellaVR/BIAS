@@ -7,6 +7,8 @@
 // DEVEL
 // ----------------------------------------------------------------------------
 #include "camera_window.hpp"
+#include "plugin_handler.hpp"
+#include <cstdio>
 #include <QDir>
 #include <QFileInfo>
 #include <fstream>
@@ -106,6 +108,7 @@ namespace bias
     void ImageDispatcher::run()
     {
         bool done = false;
+        bool pluginQueueFullReported = false;
         StampedImage newStampImage;
 
         if (!ready_) 
@@ -161,6 +164,20 @@ namespace bias
             if (pluginEnabled_)
             {
                 pluginImageQueuePtr_ -> acquireLock();
+                // Drop the oldest frames when the plugin does not keep up. Without a
+                // limit the queue takes all memory while the plugin is busy with a frame.
+                bool pluginQueueFull = false;
+                while (pluginImageQueuePtr_ -> size() >= PluginHandler::MAX_IMAGE_QUEUE_SIZE)
+                {
+                    pluginImageQueuePtr_ -> pop();
+                    pluginQueueFull = true;
+                }
+                if (pluginQueueFull && !pluginQueueFullReported)
+                {
+                    pluginQueueFullReported = true;
+                    fprintf(stderr, "Plugin does not keep up with the camera: image queue is full (%u frames), dropping the oldest frames\n",
+                            PluginHandler::MAX_IMAGE_QUEUE_SIZE);
+                }
                 pluginImageQueuePtr_ -> push(newStampImage);
                 pluginImageQueuePtr_ -> signalNotEmpty();
                 pluginImageQueuePtr_ -> releaseLock();
