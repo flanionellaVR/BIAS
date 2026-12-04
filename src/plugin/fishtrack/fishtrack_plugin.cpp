@@ -216,6 +216,9 @@ namespace bias
         acquireLock();
         stats_ = FishTrackStats();
         recent_.clear();
+        std::fill(msHistogram_.begin(), msHistogram_.end(), 0);
+        std::fill(areaHistogram_.begin(), areaHistogram_.end(), 0);
+        maxArea_ = 0.0;
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
@@ -510,18 +513,35 @@ namespace bias
             auto percent = [](unsigned long part, unsigned long all) {
                 return all > 0 ? QString("%1%").arg(100.0 * part / all, 0, 'f', 2) : QString("-");
             };
+            // the value below which share q of the entries lie (bin index; -1: none yet)
+            auto quantile = [](const std::vector<unsigned long>& histogram, double q) {
+                unsigned long total = 0;
+                for (unsigned long n : histogram) total += n;
+                if (total == 0) return -1.0;
+                unsigned long target = (unsigned long)std::ceil(q * total), sum = 0;
+                for (size_t i = 0; i < histogram.size(); i++) {
+                    sum += histogram[i];
+                    if (sum >= std::max(1ul, target)) return (double)i;
+                }
+                return (double)(histogram.size() - 1);
+            };
+            auto areaText = [](double area) { return area >= 0.0 ? QString("%1 px").arg(area, 0, 'f', 0) : QString("-"); };
+            auto msText = [](double bin) { return bin >= 0.0 ? QString("%1 ms").arg(bin / 100.0, 0, 'f', 2) : QString("-"); };
             lines << QString("FISH");
             if (showingStill_) {
                 lines << QString("position\tstill image, not tracked");
             }
             else if (ell.found) {
                 lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
-                lines << QString("area\t%1 px").arg(ell.area, 0, 'f', 0);
                 lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
             }
             else {
                 lines << QString("position\tnot in this frame");
             }
+            lines << QString("area now\t%1").arg(ell.found && !showingStill_ ? areaText(ell.area) : QString("-"));
+            lines << QString("area median\t%1").arg(areaText(quantile(areaHistogram_, 0.5)));
+            lines << QString("area 95th percentile\t%1").arg(areaText(quantile(areaHistogram_, 0.95)));
+            lines << QString("area max\t%1").arg(stats_.framesFound > 0 ? areaText(maxArea_) : QString("-"));
             if (tracker_.getRelearnCount() > 0) {
                 lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
             }
@@ -537,9 +557,11 @@ namespace bias
                 lines << QString("  last %1 s\t%2 of %3\t%4").arg(window, 0, 'f', 0).arg(found).arg(received).arg(percent(found, received));
             }
             lines << QString("skipped\t%1\t%2").arg(stats_.framesSkipped).arg(percent(stats_.framesSkipped, stats_.framesReceived));
-            lines << QString("SPEED");
-            double meanMs = stats_.framesProcessed > 0 ? stats_.sumMs / stats_.framesProcessed : 0.0;
-            lines << QString("mean / max\t%1 / %2 ms").arg(meanMs, 0, 'f', 2).arg(stats_.maxMs, 0, 'f', 1);
+            lines << QString("FRAME PROCESSING");
+            lines << QString("median\t%1").arg(msText(quantile(msHistogram_, 0.5)));
+            lines << QString("95th percentile\t%1").arg(msText(quantile(msHistogram_, 0.95)));
+            lines << QString("99th percentile\t%1").arg(msText(quantile(msHistogram_, 0.99)));
+            lines << QString("max\t%1").arg(stats_.framesProcessed > 1 ? QString("%1 ms").arg(stats_.maxMs, 0, 'f', 2) : QString("-"));
             if (!cameraCrop_.empty()) {
                 lines << QString("SETUP");
                 lines << QString("camera crop\t%1 x %2 at (%3, %4)").arg(cameraCrop_.width).arg(cameraCrop_.height)
@@ -909,9 +931,12 @@ namespace bias
         // the first frame includes one-off work (OpenCL start, memory), it is not typical
         if (stats_.framesProcessed > 1) {
             stats_.maxMs = std::max(stats_.maxMs, result.procMs);
+            msHistogram_[std::min(msHistogram_.size() - 1, (size_t)std::max(0.0, result.procMs * 100.0))]++;
         }
         if (result.ellipse.found) {
             stats_.framesFound++;
+            areaHistogram_[std::min(areaHistogram_.size() - 1, (size_t)std::max(0.0, result.ellipse.area))]++;
+            maxArea_ = std::max(maxArea_, result.ellipse.area);
         }
         // for the share of the last 10 s and 60 s; frames skipped count as not found
         recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});

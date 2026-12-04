@@ -108,6 +108,12 @@ namespace bias
             struct RecentFrames { double time; unsigned long received; bool found; };
             std::deque<RecentFrames> recent_;
             unsigned long batchReceived_ = 0; // frames received with the frame being tracked
+            // since the start of the capture, for the median and percentiles: frame
+            // processing time in steps of 0.01 ms, area of the fish found in steps of 1 px
+            // (the last bin holds everything larger)
+            std::vector<unsigned long> msHistogram_ = std::vector<unsigned long>(20000, 0);
+            std::vector<unsigned long> areaHistogram_ = std::vector<unsigned long>(50000, 0);
+            double maxArea_ = 0.0;
             bool haveFrame_;
             bool warnedNotReady_;
             bool firstLogEntry_;
