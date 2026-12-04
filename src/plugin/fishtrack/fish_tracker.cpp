@@ -389,6 +389,7 @@ namespace bias
         prevX_ = prevY_ = prevTheta_ = prevTime_ = prevA_ = 0.0;
         haveFound_ = false;
         lastFoundTime_ = 0.0;
+        pickedUp_ = false;
         lost_ = false;
         pathStates_.clear();
         pathInit_ = false;
@@ -1022,24 +1023,59 @@ namespace bias
         return chosen;
     }
 
-    // true if no candidate was near it about movedWindow seconds ago. Until the
-    // positions cover that time it is not known: it may be taken (at the start
-    // mustMoveWithin drops what was learned and does not move).
-    bool FishTracker::candidateMoves(const Candidate& candidate, double timeStamp) const
+    // Follows every candidate from frame to frame: each one continues the nearest
+    // tracklet it can have swum from (maxSpeed), or starts a new one. It moves if the
+    // tracklet was more than movedRadius from where it is now within the last
+    // movedWindow seconds; a new one has not moved yet.
+    void FishTracker::followCandidates(std::vector<Candidate>& candidates, double timeStamp)
     {
         const double window = params_.movedWindow;
-        if (firstSeenTime_ < 0.0 || timeStamp - firstSeenTime_ < 1.5 * window) {
-            return true;
-        }
-        const FishEllipse& e = candidate.ellipse;
-        double r = std::max(params_.movedRadius, 0.3 * e.a);
-        for (const SeenSpot& s : seenSpots_) {
-            double age = timeStamp - s.time;
-            if (age >= 0.5 * window && age <= 1.5 * window && std::hypot(e.x - s.x, e.y - s.y) < r) {
-                return false;
+        const double forgetAfter = 0.3; // a tracklet not continued for this long ends
+        tracklets_.erase(std::remove_if(tracklets_.begin(), tracklets_.end(),
+                [&](const Tracklet& t) { return timeStamp - t.lastTime > forgetAfter || timeStamp < t.lastTime; }),
+                tracklets_.end());
+        std::vector<bool> used(tracklets_.size(), false);
+        std::vector<Tracklet> started;
+        for (Candidate& c : candidates) {
+            const FishEllipse& e = c.ellipse;
+            int nearest = -1;
+            double nearestDist = 1e300;
+            for (size_t k = 0; k < tracklets_.size(); k++) {
+                if (used[k]) continue;
+                const Tracklet& t = tracklets_[k];
+                double reach = (params_.maxSpeed > 0.0 ? params_.maxSpeed : 2000.0) * (timeStamp - t.lastTime) + params_.reachSlack;
+                double d = std::hypot(e.x - t.x, e.y - t.y);
+                if (d <= reach && d < nearestDist) {
+                    nearest = (int)k;
+                    nearestDist = d;
+                }
+            }
+            Tracklet* t = nullptr;
+            if (nearest >= 0) {
+                used[nearest] = true;
+                t = &tracklets_[nearest];
+            }
+            else {
+                started.push_back(Tracklet{e.x, e.y, timeStamp, {}});
+                t = &started.back();
+            }
+            t->x = e.x;
+            t->y = e.y;
+            t->lastTime = timeStamp;
+            t->history.push_back(cv::Point3d(e.x, e.y, timeStamp));
+            while (!t->history.empty() && timeStamp - t->history.front().z > window) {
+                t->history.pop_front();
+            }
+            double r = std::max(params_.movedRadius, 0.3 * e.a);
+            c.moving = false;
+            for (const cv::Point3d& h : t->history) {
+                if (std::hypot(e.x - h.x, e.y - h.y) > r) {
+                    c.moving = true;
+                    break;
+                }
             }
         }
-        return true;
+        tracklets_.insert(tracklets_.end(), started.begin(), started.end());
     }
 
     // true if the point is inside the tank, or the tank is not known (tankWidth)
@@ -1056,14 +1092,9 @@ namespace bias
     // since it was found, or, once it was lost, not moving (see maxSpeed, moveToAcquireAfter)
     void FishTracker::applyContinuity(std::vector<Candidate>& candidates, double timeStamp)
     {
-        // remember where the candidates are (all of them, a few times per window)
-        if (params_.moveToAcquireAfter > 0.0 && timeStamp - lastSeenStoreTime_ >= 0.02) {
-            lastSeenStoreTime_ = timeStamp;
-            if (firstSeenTime_ < 0.0) firstSeenTime_ = timeStamp;
-            for (const Candidate& c : candidates) seenSpots_.push_back({c.ellipse.x, c.ellipse.y, timeStamp});
-            while (!seenSpots_.empty() && timeStamp - seenSpots_.front().time > 2.0 * params_.movedWindow) {
-                seenSpots_.pop_front();
-            }
+        // which candidates are seen to move (all of them, before any is dropped)
+        if (params_.moveToAcquireAfter > 0.0) {
+            followCandidates(candidates, timeStamp);
         }
         // Reflections: near a wall the glass mirrors the fish. Of two candidates close
         // enough to be a fish and its mirror image, the one nearer the inside of the
@@ -1101,6 +1132,9 @@ namespace bias
         }
         double since = timeStamp - lastFoundTime_;
         bool lostNow = !haveFound_ || since > params_.moveToAcquireAfter;
+        // only a fish that was followed and is lost: at the start (or after forgetFish) the
+        // fish is learned, and mustMoveWithin drops what was learned and does not move
+        acquiring_ = params_.moveToAcquireAfter > 0.0 && haveFound_ && lostNow;
         std::vector<Candidate> kept;
         for (Candidate& c : candidates) {
             // beyond the glass: only the fish followed out there, about as dark as inside
@@ -1114,7 +1148,11 @@ namespace bias
                 double reach = params_.maxSpeed * std::max(0.0, since) + params_.reachSlack;
                 if (std::hypot(c.ellipse.x - lastFoundX_, c.ellipse.y - lastFoundY_) > reach) continue;
             }
-            if (params_.moveToAcquireAfter > 0.0 && lostNow && !candidateMoves(c, timeStamp)) continue;
+            // picking up the lost fish: only what is seen to move, not where something
+            // was dropped for staying in place
+            // where the fish was lost it may show again in place: that is the same fish
+            bool whereLost = std::hypot(c.ellipse.x - lastFoundX_, c.ellipse.y - lastFoundY_) <= params_.reachSlack;
+            if (acquiring_ && !whereLost && (!c.moving || inStaticSpot(c, timeStamp))) continue;
             kept.push_back(std::move(c));
         }
         candidates.swap(kept);
@@ -1237,6 +1275,23 @@ namespace bias
                 if ((bestWall && !wall) || (wall == bestWall && candidates[i].ellipse.area > candidates[best].ellipse.area)) best = i;
             }
         }
+        // picking up the lost fish: only something like the fish learned
+        if (acquiring_ && useMask && params_.acquireMinFishLikelihood > 0.0) {
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                    [&](const Candidate& c) { return c.likelihoodFish < params_.acquireMinFishLikelihood; }),
+                    candidates.end());
+            if (candidates.empty()) {
+                if (params_.pathTracking) {
+                    updatePaths(candidates, timeStamp);
+                }
+                updateBackground(frame, timeStamp, nullptr);
+                return result;
+            }
+            best = 0;
+            for (size_t i = 1; i < candidates.size(); i++) {
+                if (candidates[i].likelihood > candidates[best].likelihood) best = i;
+            }
+        }
         lastCandidates_.clear();
         for (const Candidate& c : candidates) {
             FishEllipse e = c.ellipse;
@@ -1263,6 +1318,27 @@ namespace bias
             return result;
         }
         result = fish.ellipse;
+        if (acquiring_ && useMask && std::hypot(result.x - lastFoundX_, result.y - lastFoundY_) > params_.reachSlack) {
+            // picked up after a loss: it has to leave this place within mustMoveWithin
+            pickedUp_ = true;
+            pickedUpTime_ = timeStamp;
+            pickedUpX_ = result.x;
+            pickedUpY_ = result.y;
+        }
+        else if (pickedUp_ && std::hypot(result.x - pickedUpX_, result.y - pickedUpY_) > MOVED_SEMI_AXES * result.a) {
+            pickedUp_ = false; // it moved on: what it does from now on is not a pick-up
+        }
+        if (pickedUp_ && params_.pickedUpMustMove && params_.mustMoveWithin > 0.0
+                && timeStamp - pickedUpTime_ > params_.mustMoveWithin) {
+            // it stayed: not the fish. Lost again, and this place is not taken again.
+            staticSpots_.push_back({pickedUpX_, pickedUpY_, 2.0 * result.a, timeStamp});
+            pickedUp_ = false;
+            lastFoundTime_ = timeStamp - params_.moveToAcquireAfter - 1.0;
+            updateBackground(frame, timeStamp, nullptr);
+            FishEllipse none;
+            none.maskFrames = fishMaskFrames_;
+            return none;
+        }
         haveFound_ = true;
         lastFoundTime_ = timeStamp;
         lastFoundX_ = result.x;

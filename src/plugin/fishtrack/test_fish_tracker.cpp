@@ -145,6 +145,8 @@ int main(int argc, char** argv)
         params.shiftTolerance = 0;
         params.fillHoles = 0;
         params.mergeCells = 0;
+        // single frames: nothing can be seen to move
+        params.moveToAcquireAfter = 0.0;
         params.roiType = FISH_ROI_CIRCLE;
         params.roiCenterX = cx;
         params.roiCenterY = cy;

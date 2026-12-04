@@ -164,13 +164,25 @@ namespace bias
         // jumps of the track. Candidates farther away are not the fish (a hard limit). 0: no limit.
         double maxSpeed = 2000.0;
         double reachSlack = 80.0;
-        // Once the fish was not found for longer than this (s; 0.1 lost a resting larva too often, 15_30_25: 88.6 against 97.9 %), a candidate is only taken
-        // if it moves: if no candidate was within movedRadius of it movedWindow seconds
-        // before. A static or semi-static object (a bubble, a ring, a glint, a ghost) is
-        // never picked up instead; a lost fish only when it moves again. 0: off.
+        // Once the fish was not found for longer than this (s; 0.1 lost a resting larva
+        // too often, 15_30_25: 88.6 against 97.9 %), a candidate is only taken if it is
+        // seen to move: each candidate is followed from frame to frame, and it moves once
+        // it was more than movedRadius away from where it is within the last movedWindow
+        // seconds. Something that appears in place (a crescent at the edge of a drifting
+        // ring as the background follows it, a ghost, a stimulus) does not count as
+        // moving. A static or semi-static object is never picked up instead; a lost fish
+        // only when it moves again. 0: off.
         double moveToAcquireAfter = 0.5;
         double movedWindow = 1.0;
         double movedRadius = 25.0;
+        // Taking a candidate after a loss also needs at least this fish likelihood
+        // (contrast, area, elongation of the learned fish). The crescent of the ring had
+        // 0.06, the larva about 0.87. 0: any.
+        double acquireMinFishLikelihood = 0.3;
+        // What was picked up after a loss must leave its place within mustMoveWithin
+        // too (as right after learning); else it is dropped and its place is not taken
+        // again until the background has faded there.
+        bool pickedUpMustMove = true;
         // Of two candidates closer than this many semi-axes (of the larger one), only the
         // one nearer the centre of the ROI is kept: the other is the fish mirrored by the
         // glass wall. 0: off.
@@ -286,6 +298,7 @@ namespace bias
                 // the eyes: a pair of dark spots across the axis (weightByContrast);
                 // their midpoint along theta from the centre, in semi-axes
                 bool haveEyes = false;
+                bool moving = false; // seen to move (followCandidates)
                 double eyesAlong = 0.0;
                 cv::Mat blob;          // pixels of the blob, 255
                 double scale = 1.0;    // size of a blob pixel in pixels of the full image
@@ -346,11 +359,14 @@ namespace bias
             bool haveInsideContrast_ = false;
             bool insideTank(double x, double y) const;
             // positions of all candidates of the last seconds (for moveToAcquireAfter)
-            struct SeenSpot { double x, y, time; };
-            std::deque<SeenSpot> seenSpots_;
-            double firstSeenTime_ = -1.0;
-            double lastSeenStoreTime_ = -1e300;
-            bool candidateMoves(const Candidate& candidate, double timeStamp) const;
+            // every candidate followed from frame to frame (for moveToAcquireAfter)
+            struct Tracklet { double x, y, lastTime; std::deque<cv::Point3d> history; }; // x, y, time
+            std::vector<Tracklet> tracklets_;
+            void followCandidates(std::vector<Candidate>& candidates, double timeStamp);
+            bool acquiring_ = false;        // this frame the fish is to be picked up (it was lost)
+            bool pickedUp_ = false;         // what is followed was picked up after a loss ...
+            double pickedUpTime_ = 0.0;     // ... then, at
+            double pickedUpX_ = 0.0, pickedUpY_ = 0.0;
             void applyContinuity(std::vector<Candidate>& candidates, double timeStamp);
             bool lost_;           // not found for longer than lostAfter (this frame)
             bool haveAnchor_;     // place and time from which the fish has not moved a body length
