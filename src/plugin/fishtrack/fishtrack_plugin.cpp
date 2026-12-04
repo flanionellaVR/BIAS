@@ -460,6 +460,70 @@ namespace bias
 
     // Image for the "Plugin Preview" tab. The frame is reduced before anything is
     // drawn, the GUI thread never handles a full size image.
+    void FishTrackPlugin::setPreviewHover(bool hovering, QPointF imagePos, double displayScale)
+    {
+        acquireLock();
+        if (hovering || previewHovering_) {
+            lastFramePreviewed_ = -1; // draw the preview again, also without a new frame
+        }
+        previewHovering_ = hovering;
+        previewHoverPos_ = imagePos;
+        previewDisplayScale_ = displayScale > 0.0 ? displayScale : 1.0;
+        releaseLock();
+    }
+
+    // While the mouse is over the video of the preview: the camera pixels around it,
+    // one per screen pixel, next to the mouse on the side towards the centre of the
+    // image, with a small crosshair and the pixel position in the whole camera image.
+    // scale: preview pixels per pixel of currentImage_. lock is held by the caller.
+    void FishTrackPlugin::drawPreviewZoom(cv::Mat& preview, double scale)
+    {
+        const int ZOOM_SCREEN_SIZE = 240; // screen pixels, = camera pixels shown
+        const int OFFSET_SCREEN = 16;
+        if (!previewHovering_ || currentImage_.empty() || scale <= 0.0) {
+            return;
+        }
+        double mx = previewHoverPos_.x(), my = previewHoverPos_.y();
+        if (mx < 0.0 || my < 0.0 || mx >= preview.cols || my >= preview.rows) {
+            return; // over the side panel
+        }
+        // on screen ZOOM_SCREEN_SIZE pixels: that many preview pixels divided by the display scale
+        int zoomSize = std::min(cvRound(ZOOM_SCREEN_SIZE / previewDisplayScale_), std::min(preview.cols, preview.rows) / 2);
+        int cameraSize = std::max(1, cvRound(zoomSize * previewDisplayScale_)); // camera pixels shown
+        if (zoomSize < 16) {
+            return;
+        }
+        int cx = (int)(mx / scale), cy = (int)(my / scale);
+        cv::Rect wanted(cx - cameraSize / 2, cy - cameraSize / 2, cameraSize, cameraSize);
+        cv::Rect inside = wanted & cv::Rect(0, 0, currentImage_.cols, currentImage_.rows);
+        cv::Mat pixels(cameraSize, cameraSize, CV_8UC1, cv::Scalar(0));
+        if (!inside.empty() && currentImage_.type() == CV_8UC1) {
+            currentImage_(inside).copyTo(pixels(cv::Rect(inside.x - wanted.x, inside.y - wanted.y, inside.width, inside.height)));
+        }
+        cv::Mat zoom, zoomBgr;
+        cv::resize(pixels, zoom, cv::Size(zoomSize, zoomSize), 0, 0, cv::INTER_NEAREST);
+        cv::cvtColor(zoom, zoomBgr, cv::COLOR_GRAY2BGR);
+        const int c = zoomSize / 2;
+        const int arm = std::max(2, cvRound(6 / previewDisplayScale_)), gap = std::max(1, cvRound(2 / previewDisplayScale_));
+        const int thick = std::max(1, cvRound(1 / previewDisplayScale_));
+        const cv::Scalar green(0, 255, 0);
+        cv::line(zoomBgr, cv::Point(c - gap - arm, c), cv::Point(c - gap, c), green, thick);
+        cv::line(zoomBgr, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), green, thick);
+        cv::line(zoomBgr, cv::Point(c, c - gap - arm), cv::Point(c, c - gap), green, thick);
+        cv::line(zoomBgr, cv::Point(c, c + gap), cv::Point(c, c + gap + arm), green, thick);
+        cv::rectangle(zoomBgr, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(0, 255, 255), thick);
+        QString text = QString("(%1, %2)").arg(cx + currentImageOffset_.x).arg(cy + currentImageOffset_.y);
+        double fontScale = 0.4 / previewDisplayScale_;
+        cv::putText(zoomBgr, text.toStdString(), cv::Point(cvRound(4 / previewDisplayScale_), zoomSize - cvRound(6 / previewDisplayScale_)),
+                cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(0, 255, 255), thick, cv::LINE_AA);
+        const int offset = cvRound(OFFSET_SCREEN / previewDisplayScale_);
+        int x = mx < preview.cols / 2.0 ? cvRound(mx) + offset : cvRound(mx) - offset - zoomSize;
+        int y = my < preview.rows / 2.0 ? cvRound(my) + offset : cvRound(my) - offset - zoomSize;
+        x = std::max(0, std::min(preview.cols - zoomSize, x));
+        y = std::max(0, std::min(preview.rows - zoomSize, y));
+        zoomBgr.copyTo(preview(cv::Rect(x, y, zoomSize, zoomSize)));
+    }
+
     cv::Mat FishTrackPlugin::getCurrentImage()
     {
         if (!tryLock(PREVIEW_LOCK_TRY_MS)) {
@@ -602,6 +666,7 @@ namespace bias
                         .arg(cameraCrop_.x).arg(cameraCrop_.y);
             }
         }
+        drawPreviewZoom(preview, scale);
         preview = addSidePanel(preview, lines);
 
         lastFramePreviewed_ = (long long)frameCount_;
@@ -1694,10 +1759,14 @@ namespace bias
             cv::line(zoomRgb, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), cv::Scalar(0, 255, 0), 1);
             cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
             QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
-            bool mouseLeft = zoomImagePos_.x() < bgImage.cols / 2.0;
-            bool mouseTop = zoomImagePos_.y() < bgImage.rows / 2.0;
-            int x = mouseLeft ? scaled.width() - zoomSize - 4 : 4;
-            int y = mouseTop ? scaled.height() - zoomSize - 4 : 4;
+            // next to the mouse, on the side towards the centre of the image
+            const int offset = 16;
+            double shownScale = (double)scaled.width() / bgImage.cols;
+            int mx = cvRound(zoomImagePos_.x() * shownScale), my = cvRound(zoomImagePos_.y() * shownScale);
+            int x = mx < scaled.width() / 2 ? mx + offset : mx - offset - zoomSize;
+            int y = my < scaled.height() / 2 ? my + offset : my - offset - zoomSize;
+            x = std::max(0, std::min(scaled.width() - zoomSize, x));
+            y = std::max(0, std::min(scaled.height() - zoomSize, y));
             QPainter painter(&scaled);
             painter.drawImage(x, y, zoomImage);
             painter.setPen(QColor(255, 255, 0));

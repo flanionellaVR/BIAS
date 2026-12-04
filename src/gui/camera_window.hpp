@@ -167,6 +167,8 @@ namespace bias
 
             // The mouse moved over the camera preview: redraw it with the zoom
             void previewHoverChanged();
+            // ... over the plugin preview: the plugin is told where (setPreviewHover)
+            void pluginHoverChanged();
 
             // Start timer on first frame
             void startCaptureDurationTimer();

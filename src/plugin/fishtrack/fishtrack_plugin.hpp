@@ -87,6 +87,7 @@ namespace bias
             virtual void setCameraCrop(QRect crop);
             virtual void setCameraImageArea(QRect area, QSize sensorSize);
             virtual void showStillImage(const cv::Mat& image);
+            virtual void setPreviewHover(bool hovering, QPointF imagePos, double displayScale);
 
             RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
             FishTrackStats getStats();
@@ -148,6 +149,11 @@ namespace bias
             cv::Rect wholeCameraImage() const;
             cv::Point currentImageOffset_; // where currentImage_ is in the whole camera image
             bool showingStill_ = false;    // currentImage_ is a still image, not a tracked frame
+            // the mouse over the preview (setPreviewHover), for a zoom of the camera pixels
+            bool previewHovering_ = false;
+            QPointF previewHoverPos_;
+            double previewDisplayScale_ = 1.0;
+            void drawPreviewZoom(cv::Mat& preview, double scale);
             cv::Rect cropRectFor(const FishTrackConfig& config) const;
             void setTrackerBackground();
             double nextBgVideoTime_;

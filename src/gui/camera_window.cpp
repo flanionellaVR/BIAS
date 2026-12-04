@@ -2996,6 +2996,7 @@ namespace bias
     void CameraWindow::connectWidgets()
     {
         connect(previewImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(previewHoverChanged()));
+        connect(pluginImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(pluginHoverChanged()));
 
         connect(
                 startButtonPtr_, 
@@ -3783,6 +3784,31 @@ namespace bias
         {
             updateImageLabel(previewImageLabelPtr_, previewPixmapOriginal_, true, true, true, true);
         }
+    }
+
+
+    void CameraWindow::pluginHoverChanged()
+    {
+        QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+        if (pluginPtr.isNull())
+        {
+            return;
+        }
+        ImageLabel *label = pluginImageLabelPtr_;
+        const QPixmap shown = label -> pixmap(Qt::ReturnByValue);
+        float scale = label -> getScaleFactor();
+        bool hovering = label -> isHovering() && !shown.isNull() && scale > 0.0f;
+        QPointF imagePos;
+        if (hovering)
+        {
+            // the plugin preview is not flipped or rotated, only scaled into the label
+            QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(label -> alignment()),
+                    shown.size(), label -> contentsRect());
+            QPointF pos = label -> getHoverPos() - shownRect.topLeft();
+            hovering = pos.x() >= 0 && pos.y() >= 0 && pos.x() < shown.width() && pos.y() < shown.height();
+            imagePos = pos / scale;
+        }
+        pluginPtr -> setPreviewHover(hovering, imagePos, scale);
     }
 
 

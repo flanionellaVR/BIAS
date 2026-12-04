@@ -72,6 +72,10 @@ namespace bias
             // A whole camera image taken after a capture with a crop ended, so that the
             // preview does not keep showing the crop
             virtual void showStillImage(const cv::Mat& image);
+            // Where the mouse is over the plugin preview: in pixels of the image from
+            // getCurrentImage, and how many screen pixels the preview shows per pixel of
+            // it. A plugin may draw a zoom of the camera pixels there.
+            virtual void setPreviewHover(bool hovering, QPointF imagePos, double displayScale);
 
         signals:
 

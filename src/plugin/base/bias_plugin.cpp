@@ -187,6 +187,10 @@ namespace bias
     {
     }
 
+    void BiasPlugin::setPreviewHover(bool hovering, QPointF imagePos, double displayScale)
+    {
+    }
+
     void BiasPlugin::showStillImage(const cv::Mat& image)
     {
     }
