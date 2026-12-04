@@ -60,8 +60,15 @@ namespace bias
     // were found in more than this share of the frames since it was learned
     static const double EYES_SHARE_FOR_FISH = 0.5;
     static const double MIN_HEAD_VOTE = 0.02;
+    // the gray-level mask: weight of (similarity keeping theta - similarity turned
+    // around) in the head vote, and the frames it needs before it votes
+    static const double HEAD_WEIGHT_GRAY = 3.0;
+    static const int MIN_GRAY_MASK_FRAMES = 20;
+    // a frame is added to the fish masks only if its head direction is this sure
+    // (absolute head vote) and it does not turn the fish around against the frame before
+    static const double MIN_HEAD_VOTE_FOR_LEARNING = 0.3;
     // the direction of the frame before counts too, if it is this recent (s)
-    static const double HEAD_WEIGHT_CONTINUITY = 0.3;
+    static const double HEAD_WEIGHT_CONTINUITY = 2.0;
     static const double MAX_GAP_FOR_HEAD_CONTINUITY = 0.1;
 
     static const char* ALGORITHM_NAMES[N_FISH_TRACK_ALGORITHMS] = { "subsample", "resize_area", "full_res", "opencl" };
@@ -387,6 +394,8 @@ namespace bias
     {
         fishMask_ = cv::Mat();
         fishMaskFrames_ = 0;
+        grayMask_ = cv::Mat();
+        grayMaskFrames_ = 0;
         maskCellSize_ = 1.0;
         eyesAlongMean_ = 0.8;
         eyesAcrossMean_ = 0.0;
@@ -874,6 +883,7 @@ namespace bias
                         candidate.blob.cols, candidate.blob.rows);
                 cv::Mat diff;
                 cv::absdiff(frame(region), bgFull_(region), diff);
+                candidate.diff = diff;
                 double meanDiff = cv::mean(diff, candidate.blob)[0];
                 double meanThreshold = cv::mean(thresholdFull_(region), candidate.blob)[0];
                 candidate.contrast = meanThreshold > 0.0 ? meanDiff / meanThreshold : 1.0;
@@ -930,6 +940,54 @@ namespace bias
         return sumMax > 0.0 ? sumMin / sumMax : 0.0;
     }
 
+    // The difference to the background of a candidate in the frame of the fish mask
+    // (see sampleAligned), 0 outside of the blob, divided by its mean over the blob.
+    // False without the difference (blob not at full resolution).
+    bool FishTracker::sampleAlignedGray(const Candidate& candidate, double theta, cv::Mat& aligned) const
+    {
+        if (candidate.diff.empty() || candidate.scale != 1.0) {
+            return false;
+        }
+        aligned.create(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+        const double c = std::cos(theta);
+        const double s = std::sin(theta);
+        const cv::Mat& blob = candidate.blob;
+        const cv::Mat& diff = candidate.diff;
+        double sum = 0.0;
+        int n = 0;
+        for (int v = 0; v < MASK_HEIGHT; v++) {
+            float* row = aligned.ptr<float>(v);
+            double across = (v - MASK_HEIGHT / 2 + 0.5) * maskCellSize_;
+            for (int u = 0; u < MASK_WIDTH; u++) {
+                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * maskCellSize_;
+                double px = candidate.ellipse.x + along * c - across * s;
+                double py = candidate.ellipse.y + along * s + across * c;
+                int bx = cvRound(px - candidate.originX);
+                int by = cvRound(py - candidate.originY);
+                bool inside = bx >= 0 && by >= 0 && bx < blob.cols && by < blob.rows && blob.at<uchar>(by, bx);
+                row[u] = inside ? (float)diff.at<uchar>(by, bx) : 0.0f;
+                if (inside) {
+                    sum += row[u];
+                    n++;
+                }
+            }
+        }
+        if (n == 0 || sum <= 0.0) {
+            return false;
+        }
+        aligned *= n / sum;
+        return true;
+    }
+
+    // How alike a candidate (sampleAlignedGray) is to the gray-level fish mask: the
+    // cosine of the two, between 0 and 1
+    double FishTracker::graySimilarity(const cv::Mat& aligned) const
+    {
+        double dot = aligned.dot(grayMask_);
+        double norm = cv::norm(aligned) * cv::norm(grayMask_);
+        return norm > 0.0 ? dot / norm : 0.0;
+    }
+
     void FishTracker::scoreCandidate(Candidate& candidate, double timeStamp) const
     {
         const FishEllipse& ell = candidate.ellipse;
@@ -956,6 +1014,15 @@ namespace bias
             candidate.simKeep = maskSimilarity(aligned);
             candidate.simFlip = maskSimilarity(flipped);
             candidate.likelihoodMask = std::max(candidate.simKeep, candidate.simFlip);
+        }
+        candidate.haveGray = false;
+        if (grayMaskFrames_ >= MIN_GRAY_MASK_FRAMES) {
+            cv::Mat gray, grayFlipped;
+            if (sampleAlignedGray(candidate, ell.theta, gray) && sampleAlignedGray(candidate, ell.theta + FISH_PI, grayFlipped)) {
+                candidate.grayKeep = graySimilarity(gray);
+                candidate.grayFlip = graySimilarity(grayFlipped);
+                candidate.haveGray = true;
+            }
         }
 
         // a fish can not be far from where it was in the frame before
@@ -1416,6 +1483,9 @@ namespace bias
         if (useMask) {
             vote += fish.simKeep - fish.simFlip;
         }
+        if (fish.haveGray) {
+            vote += HEAD_WEIGHT_GRAY * (fish.grayKeep - fish.grayFlip);
+        }
         if (fish.haveEyes) {
             vote += fish.eyesAlong > 0.0 ? HEAD_WEIGHT_EYES : -HEAD_WEIGHT_EYES;
         }
@@ -1453,7 +1523,10 @@ namespace bias
         bool good = params_.learnFromContinuity
                 ? (fish.likelihoodDistance >= 0.5 && fish.likelihoodMask >= params_.maskUpdateLikelihood)
                 : fish.likelihood >= params_.maskUpdateLikelihood;
-        bool learn = (!useMask || good) && !touchesWall(fish);
+        bool turnedAround = havePrev_ && timeStamp > prevTime_ && timeStamp - prevTime_ < MAX_GAP_FOR_HEAD_CONTINUITY
+                && std::cos(result.theta - prevTheta_) < 0.0;
+        bool headSure = std::abs(vote) >= MIN_HEAD_VOTE_FOR_LEARNING && !turnedAround;
+        bool learn = (!useMask || (good && headSure)) && !touchesWall(fish);
         if (learn) {
             if (fishMaskFrames_ == 0) {
                 maskCellSize_ = std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * result.a / MASK_WIDTH);
@@ -1474,6 +1547,15 @@ namespace bias
             meanLogArea_ = (1.0 - alpha) * meanLogArea_ + alpha * logArea;
             meanLogElongation_ = (1.0 - alpha) * meanLogElongation_ + alpha * logElongation;
             fishMaskFrames_++;
+            cv::Mat gray;
+            if (sampleAlignedGray(fish, result.theta, gray)) {
+                if (grayMaskFrames_ == 0) {
+                    grayMask_ = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+                }
+                double grayAlpha = 1.0 / std::min(grayMaskFrames_ + 1, params_.maskAdaptFrames);
+                cv::addWeighted(grayMask_, 1.0 - grayAlpha, gray, grayAlpha, 0.0, grayMask_);
+                grayMaskFrames_++;
+            }
         }
         result.maskFrames = fishMaskFrames_;
 

@@ -323,6 +323,13 @@ namespace bias
                 double contrast = 1.0; // mean difference to the background relative to the threshold
                 double simKeep = 0.0;  // similarity to the fish mask with the head at theta
                 double simFlip = 0.0;  // and with the head at theta + pi
+                // difference to the background over the box of blob (scale 1 only), and
+                // how alike it is to the gray-level fish mask with the head at theta and
+                // at theta + pi
+                cv::Mat diff;
+                bool haveGray = false;
+                double grayKeep = 0.0;
+                double grayFlip = 0.0;
                 double likelihoodDistance = 1.0;
                 double likelihoodFish = 0.0;
                 double likelihoodMask = 0.0;
@@ -357,6 +364,11 @@ namespace bias
             // what is known about the fish
             cv::Mat fishMask_;      // see getFishMask
             int fishMaskFrames_;
+            // mean difference to the background in each mask cell, relative to the mean
+            // over the fish: dark eyes and swim bladder at the front, a pale tail. It tells
+            // the head from the tail where the outline of the fish looks alike both ways.
+            cv::Mat grayMask_;
+            int grayMaskFrames_ = 0;
             double maskCellSize_;   // size of a mask cell in pixels of the full image
             double meanLogArea_;
             double meanLogElongation_;
@@ -426,6 +438,8 @@ namespace bias
             double maxCandidateArea() const;
             void sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const;
             double maskSimilarity(const cv::Mat& aligned) const;
+            bool sampleAlignedGray(const Candidate& candidate, double theta, cv::Mat& aligned) const;
+            double graySimilarity(const cv::Mat& aligned) const;
             void scoreCandidate(Candidate& candidate, double timeStamp) const;
             bool touchesWall(const Candidate& candidate) const;
             void rebuildBounds(int row0, int row1);
