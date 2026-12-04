@@ -9,6 +9,8 @@
 
 The current BIAS configuration, e.g. the camera, logging, timer, etc, settings can be loaded/saved to/from a json file using the **File -> Load Configuration…** and **File -> Save Configuration…** menu items. Note, the camera must be connect in order to load/save the a configuration.
 
+When a configuration is loaded, BIAS sets the camera properties, then the Format7 settings, and then the camera properties again. The allowed frame rate depends on the region of interest, and the allowed shutter on the frame rate, so a configuration with a smaller region of interest and a higher frame rate now takes full effect when it is loaded once.
+
 ![File menu for BIAS](../images/bias_file_save_load_config.png)
 
 An example of BIAS’s json configuration format can be found here [BIAS JSON Configuration Example](bias_json_config.md#section-bias-json-config-example).
