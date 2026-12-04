@@ -165,6 +165,9 @@ namespace bias
 
         private slots:
 
+            // The mouse moved over the camera preview: redraw it with the zoom
+            void previewHoverChanged();
+
             // Start timer on first frame
             void startCaptureDurationTimer();
            
@@ -393,6 +396,8 @@ namespace bias
                     bool addRoiBoundary=true,
                     bool addAlignmentObjs=true
                     );
+            void drawHoverZoom(ImageLabel *imageLabelPtr, const QPixmap &pixmapOriginal,
+                    QPixmap &pixmapShown, float scaleFactor, bool flipAndRotate);
             void updateAllImageLabels();
 
             void resizeImageLabel(

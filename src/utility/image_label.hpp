@@ -29,6 +29,11 @@ namespace bias
             ImageRotationType getImageRotation();
             void setOrientation(bool flipVert, bool flipHorz, ImageRotationType imageRot);
 
+            // Where the mouse is over the label (label coordinates), for a zoom of the
+            // pixels around it; hovering is false once it has left the label
+            bool isHovering() const { return hovering_; }
+            QPoint getHoverPos() const { return hoverPos_; }
+
         public slots:
             void setPixmap(const QPixmap &pixmap);
             void setPixmapWithFrameCount(const QPixmap &pixmap, unsigned long frameCount);
@@ -36,6 +41,7 @@ namespace bias
         signals:
 
             void selectBoxChanged(QRect box);
+            void hoverChanged();
 
         protected:
 
@@ -48,6 +54,9 @@ namespace bias
             QPoint boxBegin_;
             QPoint boxEnd_;
 
+            bool hovering_;
+            QPoint hoverPos_;
+
             QRect getSelectBoxRect();
             QPoint convertToPixmapCoord(QPoint posInLabel, int &ok);
             QPoint convertToUnscaledCoord(QPoint posInLabel, int &ok);
@@ -55,6 +64,7 @@ namespace bias
             void mousePressEvent(QMouseEvent *event);
             void mouseReleaseEvent(QMouseEvent *event);
             void mouseMoveEvent(QMouseEvent *event);
+            void leaveEvent(QEvent *event);
 
     };
 }

@@ -19,6 +19,8 @@ namespace bias
         boxInProgress_ = false;
         boxBegin_ = QPoint(0,0);
         boxEnd_ = QPoint(0,0);
+        hovering_ = false;
+        setMouseTracking(true); // mouse moves without a button pressed, for the zoom
 
     }
 
@@ -198,8 +200,19 @@ namespace bias
     }
 
 
+    void ImageLabel::leaveEvent(QEvent *event)
+    {
+        hovering_ = false;
+        emit hoverChanged();
+        QLabel::leaveEvent(event);
+    }
+
+
     void ImageLabel::mouseMoveEvent(QMouseEvent *event)
     {
+        hovering_ = true;
+        hoverPos_ = event -> pos();
+        emit hoverChanged();
         if (boxInProgress_)
         {
             int ok;
