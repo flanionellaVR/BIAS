@@ -3607,10 +3607,14 @@ namespace bias
             painter.drawRect(0, 0, zoomSize - 1, zoomSize - 1);
             painter.drawText(4, zoomSize - 6, QString("(%1, %2)").arg(cx).arg(cy));
         }
+        // next to the mouse, on the side towards the centre of the image
+        const int ZOOM_OFFSET = 16;
         bool mouseLeft = shownPos.x() < pixmapShown.width()/2.0;
         bool mouseTop = shownPos.y() < pixmapShown.height()/2.0;
-        int x = mouseLeft ? pixmapShown.width() - zoomSize - 4 : 4;
-        int y = mouseTop ? pixmapShown.height() - zoomSize - 4 : 4;
+        int x = mouseLeft ? int(shownPos.x()) + ZOOM_OFFSET : int(shownPos.x()) - ZOOM_OFFSET - zoomSize;
+        int y = mouseTop ? int(shownPos.y()) + ZOOM_OFFSET : int(shownPos.y()) - ZOOM_OFFSET - zoomSize;
+        x = qMax(0, qMin(pixmapShown.width() - zoomSize, x));
+        y = qMax(0, qMin(pixmapShown.height() - zoomSize, y));
         QPainter painter(&pixmapShown);
         painter.drawPixmap(x, y, zoom);
     }
