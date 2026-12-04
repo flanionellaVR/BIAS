@@ -25,6 +25,10 @@ namespace bias
 
     // The mask covers this many semi-major axes of the first fish along the fish
     static const double MASK_LENGTH_IN_SEMI_AXES = 5.0; // 3.0 cut off the end of the transparent tail; 4.0 still some
+    // of which this many in front of the centre of the ellipse (the head needs less room than the tail)
+    static const double MASK_FRONT_IN_SEMI_AXES = 1.5;
+    // the centre of the mask behind the centre of the ellipse, in cells
+    static const double MASK_SHIFT_CELLS = FishTracker::MASK_WIDTH * (MASK_FRONT_IN_SEMI_AXES / MASK_LENGTH_IN_SEMI_AXES - 0.5);
 
     // Spread of the area and of the elongation of the fish, as a standard deviation
     // of the logarithm: 0.35 is a factor of about 1.4
@@ -472,7 +476,7 @@ namespace bias
         double c = std::cos(fish.theta), s = std::sin(fish.theta);
         // output pixel (i, j) is cell u = (i + 0.5) / zx, v = (j + 0.5) / zy; see the mask sampling
         double au = cell / zx, av = cell / zy;
-        double along0 = (0.5 / zx - MASK_WIDTH / 2.0) * cell;
+        double along0 = (0.5 / zx - MASK_WIDTH / 2.0 + MASK_SHIFT_CELLS) * cell;
         double across0 = (0.5 / zy - MASK_HEIGHT / 2.0) * cell;
         // around the centre of the ellipse (x, y of a tracked fish is between its eyes)
         const double cx = (fish.centerX != 0.0 || fish.centerY != 0.0) ? fish.centerX : fish.x;
@@ -881,7 +885,7 @@ namespace bias
         }
     }
 
-    // The pixels of a candidate in the frame of the fish mask: centred, with theta
+    // The pixels of a candidate in the frame of the fish mask: with theta
     // pointing to the right. aligned is MASK_HEIGHT x MASK_WIDTH, 255 where the
     // candidate is.
     void FishTracker::sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const
@@ -894,7 +898,7 @@ namespace bias
             uchar* row = aligned.ptr<uchar>(v);
             double across = (v - MASK_HEIGHT / 2 + 0.5) * maskCellSize_;
             for (int u = 0; u < MASK_WIDTH; u++) {
-                double along = (u - MASK_WIDTH / 2 + 0.5) * maskCellSize_;
+                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * maskCellSize_;
                 double px = candidate.ellipse.x + along * c - across * s;
                 double py = candidate.ellipse.y + along * s + across * c;
                 int bx = cvRound((px - candidate.originX) / candidate.scale);
@@ -948,7 +952,7 @@ namespace bias
 
             cv::Mat aligned, flipped;
             sampleAligned(candidate, ell.theta, aligned);
-            cv::flip(aligned, flipped, -1); // the same pixels with the head at theta + pi
+            sampleAligned(candidate, ell.theta + FISH_PI, flipped); // the head at theta + pi (the mask is not centred: sampled again)
             candidate.simKeep = maskSimilarity(aligned);
             candidate.simFlip = maskSimilarity(flipped);
             candidate.likelihoodMask = std::max(candidate.simKeep, candidate.simFlip);
