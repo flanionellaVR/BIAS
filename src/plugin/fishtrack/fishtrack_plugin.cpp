@@ -1388,24 +1388,24 @@ namespace bias
     // label pixels per pixel of the background image
     double FishTrackPlugin::previewScale() const
     {
-        const QPixmap *shown = bgPreviewLabel_->pixmap();
-        if (!shown || shown->isNull() || bgPreviewFullSize_.width <= 0) {
+        const QPixmap shown = bgPreviewLabel_->pixmap(Qt::ReturnByValue);
+        if (shown.isNull() || bgPreviewFullSize_.width <= 0) {
             return 0.0;
         }
-        return (double)shown->width() / bgPreviewFullSize_.width;
+        return (double)shown.width() / bgPreviewFullSize_.width;
     }
 
     bool FishTrackPlugin::previewToImage(QPoint labelPos, QPointF& imagePos) const
     {
-        const QPixmap *shown = bgPreviewLabel_->pixmap();
+        const QPixmap shown = bgPreviewLabel_->pixmap(Qt::ReturnByValue);
         double scale = previewScale();
         if (scale <= 0.0) {
             return false;
         }
         // the pixmap is centred in the label
         QRect area = bgPreviewLabel_->contentsRect();
-        double x0 = area.x() + (area.width() - shown->width()) / 2.0;
-        double y0 = area.y() + (area.height() - shown->height()) / 2.0;
+        double x0 = area.x() + (area.width() - shown.width()) / 2.0;
+        double y0 = area.y() + (area.height() - shown.height()) / 2.0;
         imagePos = QPointF((labelPos.x() - x0) / scale, (labelPos.y() - y0) / scale);
         return true;
     }
