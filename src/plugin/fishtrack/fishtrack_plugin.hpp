@@ -104,6 +104,10 @@ namespace bias
             unsigned long lastBgFrame_;
             FishTrackResult result_;       // of the current frame
             FishTrackStats stats_;
+            // the last 60 s of frames: time stamp, frames received, whether the fish was found
+            struct RecentFrames { double time; unsigned long received; bool found; };
+            std::deque<RecentFrames> recent_;
+            unsigned long batchReceived_ = 0; // frames received with the frame being tracked
             bool haveFrame_;
             bool warnedNotReady_;
             bool firstLogEntry_;

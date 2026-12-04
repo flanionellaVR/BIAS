@@ -215,6 +215,7 @@ namespace bias
     {
         acquireLock();
         stats_ = FishTrackStats();
+        recent_.clear();
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
@@ -424,6 +425,7 @@ namespace bias
         // not for every frame, if tracking ever falls behind the camera.
         stats_.framesReceived += frameList.size();
         stats_.framesSkipped += frameList.size() - 1;
+        batchReceived_ = frameList.size();
         StampedImage latestFrame = frameList.back();
         frameList.clear();
         currentImage_ = latestFrame.image;
@@ -503,26 +505,44 @@ namespace bias
             lines << QString("No background image");
         }
         else {
+            // Sections: a heading, then rows "label\tvalue[\tshare]" drawn in columns
             const FishEllipse& ell = result_.ellipse;
-            double meanMs = stats_.framesProcessed > 0 ? stats_.sumMs / stats_.framesProcessed : 0.0;
-            lines << QString("%1 ms/frame on average, %2 ms at most").arg(meanMs, 0, 'f', 2).arg(stats_.maxMs, 0, 'f', 1);
-            lines << QString("frames: %1 received, %2 tracked").arg(stats_.framesReceived).arg(stats_.framesProcessed);
-            lines << QString("        %1 skipped (tracking behind), %2 with the fish").arg(stats_.framesSkipped).arg(stats_.framesFound);
+            auto percent = [](unsigned long part, unsigned long all) {
+                return all > 0 ? QString("%1%").arg(100.0 * part / all, 0, 'f', 2) : QString("-");
+            };
+            lines << QString("FISH");
             if (showingStill_) {
-                lines << QString("still image, not tracked");
+                lines << QString("position\tstill image, not tracked");
             }
             else if (ell.found) {
-                lines << QString("fish at (%1, %2), %3 px").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0).arg(ell.area, 0, 'f', 0);
-                lines << QString("likelihood: fish %1, mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
+                lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
+                lines << QString("area\t%1 px").arg(ell.area, 0, 'f', 0);
+                lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
             }
             else {
-                lines << QString("no fish in this frame");
+                lines << QString("position\tnot in this frame");
             }
             if (tracker_.getRelearnCount() > 0) {
-                lines << QString("learned again %1 times").arg(tracker_.getRelearnCount());
+                lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
             }
+            lines << QString("FRAMES");
+            lines << QString("received\t%1").arg(stats_.framesReceived);
+            lines << QString("with the fish\t%1\t%2").arg(stats_.framesFound).arg(percent(stats_.framesFound, stats_.framesReceived));
+            for (double window : {10.0, 60.0}) {
+                unsigned long received = 0, found = 0;
+                for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= window; ++it) {
+                    received += it->received;
+                    if (it->found) found++;
+                }
+                lines << QString("  last %1 s\t%2 of %3\t%4").arg(window, 0, 'f', 0).arg(found).arg(received).arg(percent(found, received));
+            }
+            lines << QString("skipped\t%1\t%2").arg(stats_.framesSkipped).arg(percent(stats_.framesSkipped, stats_.framesReceived));
+            lines << QString("SPEED");
+            double meanMs = stats_.framesProcessed > 0 ? stats_.sumMs / stats_.framesProcessed : 0.0;
+            lines << QString("mean / max\t%1 / %2 ms").arg(meanMs, 0, 'f', 2).arg(stats_.maxMs, 0, 'f', 1);
             if (!cameraCrop_.empty()) {
-                lines << QString("camera crop %1 x %2 at (%3, %4)").arg(cameraCrop_.width).arg(cameraCrop_.height)
+                lines << QString("SETUP");
+                lines << QString("camera crop\t%1 x %2 at (%3, %4)").arg(cameraCrop_.width).arg(cameraCrop_.height)
                         .arg(cameraCrop_.x).arg(cameraCrop_.y);
             }
         }
@@ -547,14 +567,40 @@ namespace bias
         cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
         const int panelWidth = 2 * insetSize.width + 3 * margin;
         int panelHeight = std::max(preview.rows, margin + labelHeight + insetSize.height + 2 * margin
-                + lineHeight * (int)lines.size());
+                + lineHeight * ((int)lines.size() + 2)); // +2: the room above the headings
         cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
         cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
         cv::Rect fishPlace(2 * margin + insetSize.width, margin + labelHeight, insetSize.width, insetSize.height);
         int y = fishPlace.br().y + 2 * margin + 10;
+        // A line without a tab is drawn as it is (a heading); one with tabs in columns,
+        // indented under the heading, each column as wide as its widest entry.
+        const int font = cv::FONT_HERSHEY_SIMPLEX;
+        const double fontScale = 0.45;
+        const int indent = 16, gap = 16;
+        std::vector<int> columnWidth;
         for (const QString& line : lines) {
-            cv::putText(panel, line.toStdString(), cv::Point(margin, y), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                    cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
+            QStringList parts = line.split('\t');
+            for (int i = 0; parts.size() > 1 && i < parts.size() - 1; i++) {
+                int w = cv::getTextSize(parts[i].toStdString(), font, fontScale, 1, nullptr).width;
+                if ((int)columnWidth.size() <= i) columnWidth.push_back(0);
+                columnWidth[i] = std::max(columnWidth[i], w);
+            }
+        }
+        for (const QString& line : lines) {
+            QStringList parts = line.split('\t');
+            if (parts.size() == 1) {
+                if (y > fishPlace.br().y + 2 * margin + 10) y += lineHeight / 3; // room above a heading
+                cv::putText(panel, line.toStdString(), cv::Point(margin, y), font, fontScale,
+                        cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            }
+            else {
+                int x = margin + indent;
+                for (int i = 0; i < parts.size(); i++) {
+                    cv::putText(panel, parts[i].toStdString(), cv::Point(x, y), font, fontScale,
+                            cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
+                    if (i < (int)columnWidth.size()) x += columnWidth[i] + gap;
+                }
+            }
             y += lineHeight;
         }
         cv::Mat video = preview;
@@ -866,6 +912,11 @@ namespace bias
         }
         if (result.ellipse.found) {
             stats_.framesFound++;
+        }
+        // for the share of the last 10 s and 60 s; frames skipped count as not found
+        recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});
+        while (!recent_.empty() && frame.timeStamp - recent_.front().time > 60.0) {
+            recent_.pop_front();
         }
 
         trackDequePtr_->acquireLock();
