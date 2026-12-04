@@ -73,6 +73,7 @@ namespace bias
                     QWidget *parent=0
                     );
             RtnStatus connectCamera(bool showErrorDlg=true);
+            static QString connectErrorExplanation(const QString &errorMsg);
             RtnStatus disconnectCamera(bool showErrorDlg=true);
             RtnStatus startImageCapture(bool showErrorDlg=true);
             RtnStatus stopImageCapture(bool showErrorDlg=true);

@@ -47,6 +47,8 @@
 #include <QMessageBox>
 #include <QDesktopWidget>
 #include <QFileDialog>
+#include <QProcess>
+#include <QCoreApplication>
 // ---------------------------
 
 #include <opencv2/core/core.hpp>
@@ -160,7 +162,104 @@ namespace bias
     }
 
 
-    RtnStatus CameraWindow::connectCamera(bool showErrorDlg) 
+    // Other programs running on this computer that may hold a camera: other BIAS
+    // windows and the camera makers' viewers, as "name (program file, process id)"
+    static QStringList otherCameraPrograms()
+    {
+        QStringList found;
+#ifdef _WIN32
+        QProcess tasklist;
+        tasklist.start("tasklist", QStringList() << "/FO" << "CSV" << "/NH");
+        if (!tasklist.waitForFinished(3000))
+        {
+            return found;
+        }
+        const qint64 ownPid = QCoreApplication::applicationPid();
+        const QString output = QString::fromLocal8Bit(tasklist.readAllStandardOutput());
+        for (const QString &line : output.split('\n'))
+        {
+            // "test_gui.exe","28984","Console","1","82,512 K"
+            QStringList fields = line.trimmed().split("\",\"");
+            if (fields.size() < 2)
+            {
+                continue;
+            }
+            QString image = fields[0].mid(1);
+            qint64 pid = fields[1].toLongLong();
+            if (pid == ownPid)
+            {
+                continue;
+            }
+            QString lower = image.toLower();
+            QString name;
+            if (lower == "test_gui.exe" || lower == "bias.exe" || lower == "bias_gui.exe") name = "another BIAS";
+            else if (lower.startsWith("arenaview")) name = "ArenaView (LUCID)";
+            else if (lower.startsWith("spinview")) name = "SpinView (FLIR)";
+            else if (lower.startsWith("flycap")) name = "FlyCapture (FLIR)";
+            if (!name.isEmpty())
+            {
+                found << QString("%1 (%2, process %3)").arg(name).arg(image).arg(pid);
+            }
+        }
+#endif
+        return found;
+    }
+
+
+    // What a failed connection most likely means, in plain words, from the error text
+    // of the camera driver (GenICam / GenTL error names and codes)
+    QString CameraWindow::connectErrorExplanation(const QString &errorMsg)
+    {
+        if (errorMsg.contains("GC_ERR_ACCESS_DENIED") || errorMsg.contains("(-1005)"))
+        {
+            QString text(
+                    "The camera refused control: another program or connection is using it. "
+                    "A camera can be controlled by only one program at a time.\n\n");
+            QStringList others = otherCameraPrograms();
+            if (!others.isEmpty())
+            {
+                text += QString("Running on this computer, and most likely holding the camera:\n");
+                for (const QString &other : others)
+                {
+                    text += QString("- %1\n").arg(other);
+                }
+                text += QString(
+                        "\nWhat to do: use that program, or close it (for another BIAS: close its window, "
+                        "or disconnect it there), wait about 5 to 10 seconds and connect again here.");
+            }
+            else
+            {
+                text += QString(
+                        "No other BIAS or camera viewer is running on this computer. So most likely:\n"
+                        "- a program that used the camera was closed or crashed in the last few seconds: "
+                        "the camera keeps the old connection until its heartbeat times out. Wait about "
+                        "5 to 10 seconds and connect again; or\n"
+                        "- a program on another computer in the network is using the camera.");
+            }
+            return text;
+        }
+        if (errorMsg.contains("GC_ERR_TIMEOUT") || errorMsg.contains("(-1011)"))
+        {
+            return QString(
+                    "The camera did not answer in time.\n\n"
+                    "What to do: check the network cable and power of the camera, that the network "
+                    "adapter and the camera are in the same subnet, and that no firewall blocks the "
+                    "camera's traffic. Then connect again.");
+        }
+        if (errorMsg.contains("GC_ERR_NOT_AVAILABLE") || errorMsg.contains("(-1014)")
+                || errorMsg.contains("GC_ERR_INVALID_ID"))
+        {
+            return QString(
+                    "The camera is not available: it may have been unplugged, restarted, or found "
+                    "with a different address.\n\n"
+                    "What to do: wait until the camera has finished starting up, then find cameras "
+                    "again and connect.");
+        }
+        return QString("The camera driver reported the error below.");
+    }
+
+
+    RtnStatus CameraWindow::connectCamera(bool showErrorDlg)
     {
         bool error = false;
         unsigned int errorId;
@@ -220,9 +319,11 @@ namespace bias
         if (error)
         {
             QString msgTitle("Connection Error");
-            QString msgText("Failed to connect camera:\n\nError ID: ");
+            QString msgText("Failed to connect camera.\n\n");
+            msgText += connectErrorExplanation(errorMsg);
+            msgText += "\n\nDetails (error ID ";
             msgText += QString::number(errorId);
-            msgText += "\n\n";
+            msgText += "):\n";
             msgText += errorMsg;
             rtnStatus.success = false;
             rtnStatus.message = msgText;

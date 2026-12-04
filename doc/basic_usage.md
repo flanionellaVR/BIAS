@@ -27,6 +27,16 @@ To connect to a camera press the Connect button at the bottom of the GUI window.
 
 Note, that after connecting to the camera the text on the **Connect** button changes to **Disconnect**. This button can be used to disconnect from the camera when you are finished using it.
 
+### Connection errors
+
+If the connection fails, the **Connection Error** dialog first explains in plain words what the error most likely means and what to do. The message of the camera driver and the error ID follow as details. BIAS recognises these driver errors:
+
+- **Access denied** (`GC_ERR_ACCESS_DENIED`, `-1005`): another program or connection controls the camera. A camera can be controlled by only one program at a time. On Windows, BIAS lists the programs on this computer that most likely hold the camera, with their process id: another BIAS (`test_gui.exe`, `bias.exe`, `bias_gui.exe`), ArenaView, SpinView or FlyCapture. Close that program or disconnect it, wait about 5 to 10 seconds and connect again. If none of these programs runs, a program that used the camera was closed or crashed in the last few seconds (the camera keeps the old connection until its heartbeat times out), or a program on another computer uses the camera.
+- **Timeout** (`GC_ERR_TIMEOUT`, `-1011`): the camera did not answer in time. Check the network cable, the power of the camera, that the network adapter and the camera are in the same subnet, and that no firewall blocks the camera's traffic.
+- **Not available** (`GC_ERR_NOT_AVAILABLE`, `-1014`, `GC_ERR_INVALID_ID`): the camera was unplugged, restarted, or found with a different address. Wait until the camera has started up, then find cameras again and connect.
+
+For other errors the dialog shows only the driver message. The [connect](ext_control_http_cmds.md#connect) HTTP command returns the same text in its `message` field.
+
 ## Start/Stop image capture
 
 To start image capture press the Start button located in the lower corner of the GUI window - just to right of the Connect button.
