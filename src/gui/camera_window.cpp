@@ -2995,7 +2995,6 @@ namespace bias
 
     void CameraWindow::connectWidgets()
     {
-        connect(previewImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(previewHoverChanged()));
         connect(pluginImageLabelPtr_, SIGNAL(hoverChanged()), this, SLOT(pluginHoverChanged()));
 
         connect(
@@ -3686,108 +3685,7 @@ namespace bias
 
         // The frame count and the skipped frame warning are in the status line below
         // the image (see updateStatusLabel), not drawn over it
-        if (imageLabelPtr == previewImageLabelPtr_ && haveImagePixmap_)
-        {
-            drawHoverZoom(imageLabelPtr, pixmapOriginal, pixmapScaled, scaleFactor, flipAndRotate);
-        }
         imageLabelPtr -> setPixmap(pixmapScaled);
-    }
-
-
-    // While the mouse is over the camera image: the pixels around it, one camera pixel
-    // per screen pixel, in the corner of the image opposite to the mouse, with a small
-    // crosshair at the mouse position and its pixel coordinates.
-    void CameraWindow::drawHoverZoom(ImageLabel *imageLabelPtr, const QPixmap &pixmapOriginal,
-            QPixmap &pixmapShown, float scaleFactor, bool flipAndRotate)
-    {
-        const int ZOOM_SIZE = 240;
-        if (!imageLabelPtr -> isHovering() || scaleFactor <= 0.0f || pixmapShown.isNull())
-        {
-            return;
-        }
-        // where the shown pixmap is in the label (as QLabel places it)
-        QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(imageLabelPtr -> alignment()),
-                pixmapShown.size(), imageLabelPtr -> contentsRect());
-        QPointF shownPos = imageLabelPtr -> getHoverPos() - shownRect.topLeft();
-        if (shownPos.x() < 0 || shownPos.y() < 0 || shownPos.x() >= pixmapShown.width() || shownPos.y() >= pixmapShown.height())
-        {
-            return;
-        }
-        // back through the rotation and flips to the scaled image, then to camera pixels
-        QTransform transform;
-        bool turned = flipAndRotate && ((imageRotation_ != IMAGE_ROTATION_0) || flipVert_ || flipHorz_);
-        if (turned)
-        {
-            transform.rotate(-1.0*float(imageRotation_));
-            if (flipVert_) transform.scale(1.0,-1.0);
-            if (flipHorz_) transform.scale(-1.0,1.0);
-        }
-        QPointF scaledPos = shownPos;
-        if (turned)
-        {
-            int scaledWidth = qRound(pixmapOriginal.width()*scaleFactor);
-            int scaledHeight = qRound(pixmapOriginal.height()*scaleFactor);
-            QTransform shownFromScaled = QPixmap::trueMatrix(transform, scaledWidth, scaledHeight);
-            scaledPos = shownFromScaled.inverted().map(shownPos);
-        }
-        int cx = int(scaledPos.x()/scaleFactor);
-        int cy = int(scaledPos.y()/scaleFactor);
-        int zoomSize = qMin(ZOOM_SIZE, qMin(pixmapShown.width(), pixmapShown.height())/2);
-        if (zoomSize < 16)
-        {
-            return;
-        }
-
-        // the camera pixels, black beyond the image
-        QPixmap zoom(zoomSize, zoomSize);
-        zoom.fill(Qt::black);
-        QRect wanted(cx - zoomSize/2, cy - zoomSize/2, zoomSize, zoomSize);
-        QRect inside = wanted.intersected(pixmapOriginal.rect());
-        {
-            QPainter painter(&zoom);
-            painter.drawPixmap(inside.topLeft() - wanted.topLeft(), pixmapOriginal, inside);
-        }
-        if (turned)
-        {
-            zoom = zoom.transformed(transform); // shown the same way as the image
-        }
-        {
-            QPainter painter(&zoom);
-            painter.setPen(QColor(0,255,0));
-            const int c = zoomSize/2;
-            const int arm = 6, gap = 2;
-            painter.drawLine(c - gap - arm, c, c - gap, c);
-            painter.drawLine(c + gap, c, c + gap + arm, c);
-            painter.drawLine(c, c - gap - arm, c, c - gap);
-            painter.drawLine(c, c + gap, c, c + gap + arm);
-            painter.setPen(QColor(255,255,0));
-            painter.drawRect(0, 0, zoomSize - 1, zoomSize - 1);
-            painter.drawText(4, zoomSize - 6, QString("(%1, %2)").arg(cx).arg(cy));
-        }
-        // The centre of the zoom on the line from the mouse to the centre of the image,
-        // a little more than half the zoom size from the mouse
-        const int ZOOM_OFFSET = 16;
-        double dx = pixmapShown.width()/2.0 - shownPos.x();
-        double dy = pixmapShown.height()/2.0 - shownPos.y();
-        double length = std::hypot(dx, dy);
-        if (length < 1.0) { dx = 1.0; dy = 0.0; length = 1.0; }
-        double distance = zoomSize/2.0 + ZOOM_OFFSET;
-        int x = qRound(shownPos.x() + dx/length*distance - zoomSize/2.0);
-        int y = qRound(shownPos.y() + dy/length*distance - zoomSize/2.0);
-        x = qMax(0, qMin(pixmapShown.width() - zoomSize, x));
-        y = qMax(0, qMin(pixmapShown.height() - zoomSize, y));
-        QPainter painter(&pixmapShown);
-        painter.drawPixmap(x, y, zoom);
-    }
-
-
-    void CameraWindow::previewHoverChanged()
-    {
-        // while capturing the next frame redraws the preview with the zoom
-        if (!capturing_ && tabWidgetPtr_ -> currentWidget() == previewTabPtr_)
-        {
-            updateImageLabel(previewImageLabelPtr_, previewPixmapOriginal_, true, true, true, true);
-        }
     }
 
 
