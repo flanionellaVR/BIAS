@@ -1686,10 +1686,12 @@ namespace bias
                 cv::circle(zoomRgb, q, 4, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
             }
             const int c = zoomSize / 2;
-            cv::line(zoomRgb, cv::Point(c, 0), cv::Point(c, c - 3), cv::Scalar(0, 255, 0), 1);
-            cv::line(zoomRgb, cv::Point(c, c + 3), cv::Point(c, zoomSize - 1), cv::Scalar(0, 255, 0), 1);
-            cv::line(zoomRgb, cv::Point(0, c), cv::Point(c - 3, c), cv::Scalar(0, 255, 0), 1);
-            cv::line(zoomRgb, cv::Point(c + 3, c), cv::Point(zoomSize - 1, c), cv::Scalar(0, 255, 0), 1);
+            // a small crosshair: arms of 6 pixels, 2 pixels from the mouse pixel
+            const int arm = 6, gap = 2;
+            cv::line(zoomRgb, cv::Point(c, c - gap - arm), cv::Point(c, c - gap), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c, c + gap), cv::Point(c, c + gap + arm), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c - gap - arm, c), cv::Point(c - gap, c), cv::Scalar(0, 255, 0), 1);
+            cv::line(zoomRgb, cv::Point(c + gap, c), cv::Point(c + gap + arm, c), cv::Scalar(0, 255, 0), 1);
             cv::rectangle(zoomRgb, cv::Rect(0, 0, zoomSize, zoomSize), cv::Scalar(255, 255, 0), 1);
             QImage zoomImage(zoomRgb.data, zoomRgb.cols, zoomRgb.rows, (int)zoomRgb.step, QImage::Format_RGB888);
             bool mouseLeft = zoomImagePos_.x() < bgImage.cols / 2.0;
@@ -1715,7 +1717,7 @@ namespace bias
         QPointF originPos;
         if (config.origin(originPos)) {
             cv::Point q(cvRound((originPos.x() - offset.x) * scale), cvRound((originPos.y() - offset.y) * scale));
-            cv::drawMarker(image, q, cv::Scalar(255, 0, 255), cv::MARKER_CROSS, 16, 2);
+            cv::drawMarker(image, q, cv::Scalar(255, 0, 255), cv::MARKER_CROSS, 9, 1);
         }
     }
 
