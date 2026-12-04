@@ -112,7 +112,7 @@ namespace bias
             }
 
             paramsString.remove(0,2);
-            QStringList paramsList = paramsString.split("&",QString::SkipEmptyParts);
+            QStringList paramsList = paramsString.split("&",Qt::SkipEmptyParts);
             if (!paramsList.isEmpty())
             {
                 // We have some parameters - send appropriate response. The params
@@ -144,7 +144,7 @@ namespace bias
         int numCmd = 0;
         for (int i=0; i<paramsList.size(); i++)
         {
-            QStringList parts = paramsList[i].split("=",QString::SkipEmptyParts);
+            QStringList parts = paramsList[i].split("=",Qt::SkipEmptyParts);
             if (parts.size() == 0)
             {
                 // Nothing here - just skip it

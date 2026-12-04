@@ -142,7 +142,12 @@ namespace bias
     static void biasDbgCW(const char* m)
     {
         if (!BIAS_DEBUG_LOGGING) { return; }
-        FILE* f = fopen("C:/Code/BIAS/build-vs/Release/bias_startup.log", "a");
+        FILE* f = nullptr;
+#ifdef _MSC_VER
+        if (fopen_s(&f, "C:/Code/BIAS/build-vs/Release/bias_startup.log", "a") != 0) { f = nullptr; }
+#else
+        f = fopen("C:/Code/BIAS/build-vs/Release/bias_startup.log", "a");
+#endif
         if (f) { fputs(m, f); fputc('\n', f); fclose(f); }
     }
 
@@ -1445,7 +1450,8 @@ namespace bias
 
         QPointer<QDesktopWidget> desktopWidgetPtr = QApplication::desktop();
         int screenNumber = desktopWidgetPtr -> screenNumber();
-        QRect desktopGeom = desktopWidgetPtr -> availableGeometry(screenNumber);
+        QScreen *screenPtr = QGuiApplication::screens().value(screenNumber, QGuiApplication::primaryScreen());
+        QRect desktopGeom = screenPtr ? screenPtr -> availableGeometry() : QRect();
         if (!desktopGeom.contains(windowGeom))
         {
             rtnStatus.success = false;
@@ -1892,8 +1898,8 @@ namespace bias
                 }
 
                 // Update status message
-                QString statusMsg = QString().sprintf("%dx%d", imgSize.width, imgSize.height);
-                statusMsg += QString().sprintf(",  %1.1f fps", framesPerSec_);
+                QString statusMsg = QString::asprintf("%dx%d", imgSize.width, imgSize.height);
+                statusMsg += QString::asprintf(",  %1.1f fps", framesPerSec_);
                 if ((logging_) && (!imageLoggerPtr_.isNull()))
                 {
                     imageLoggerPtr_ -> acquireLock();
@@ -3124,7 +3130,7 @@ namespace bias
         cdToVideosOk = cdToVideosOk && videoDir.cd("Videos");
 
 
-        QDir userProfileDir = QDir(QString(getenv("USERPROFILE")));
+        QDir userProfileDir = QDir(qEnvironmentVariable("USERPROFILE"));
 
         // Set default video file dir
         if ((cdToVideosOk) && (videoDir.exists()))
@@ -3150,8 +3156,8 @@ namespace bias
             defaultConfigFileDir_ = userProfileDir;
         }
 #else
-        defaultVideoFileDir_ = QDir(QString(getenv("HOME")));
-        defaultConfigFileDir_ = QDir(QString(getenv("HOME")));
+        defaultVideoFileDir_ = QDir(qEnvironmentVariable("HOME"));
+        defaultConfigFileDir_ = QDir(qEnvironmentVariable("HOME"));
 #endif 
         // Check that default video file directory exists
         if (!defaultVideoFileDir_.exists())
@@ -3513,7 +3519,7 @@ namespace bias
         {
             QPainter painter(&pixmapScaled);
             QString msg;  
-            msg.sprintf("%lu",frameCount_);
+            msg = QString::asprintf("%lu",frameCount_);
             painter.setPen(QColor(0,220,0));
             painter.drawText(5,12, msg);
         }
@@ -3563,7 +3569,7 @@ namespace bias
         // Determines if resize of pixmap of image on Qlabel is required and 
         // if so resizes the pixmap.
         
-        if (pixmapOriginal.isNull() || ((imageLabelPtr -> pixmap()) == 0))  
+        if (pixmapOriginal.isNull() || imageLabelPtr -> pixmap(Qt::ReturnByValue).isNull())
         {
             return;
         }
@@ -3571,7 +3577,7 @@ namespace bias
         QSize sizeImageLabel = imageLabelPtr -> size();
         QSize sizeAdjusted = pixmapOriginal.size();
         sizeAdjusted.scale(sizeImageLabel, Qt::KeepAspectRatio);
-        QSize sizeImageLabelPixmap = imageLabelPtr -> pixmap() -> size();
+        QSize sizeImageLabelPixmap = imageLabelPtr -> pixmap(Qt::ReturnByValue).size();
         if (sizeImageLabelPixmap != sizeAdjusted) 
         {
             updateImageLabel(
@@ -7243,7 +7249,7 @@ namespace bias
         sec = std::floor(rem);
 
         QString timeString;
-        timeString.sprintf("%02d:%02d:%02d", int(hrs), int(min), int(sec));
+        timeString = QString::asprintf("%02d:%02d:%02d", int(hrs), int(min), int(sec));
         return timeString;
     }
 
@@ -7429,7 +7435,7 @@ namespace bias
     {
         QString camelCaseName; 
         camelCaseName.append(propName[0].toLower());
-        for (unsigned int i=1; i<propName.length(); i++)
+        for (int i=1; i<propName.length(); i++)
         {
             if (propName[i] != QChar(' '))
             {

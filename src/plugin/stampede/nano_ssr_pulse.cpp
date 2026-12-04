@@ -61,7 +61,7 @@ namespace bias
             QByteArray cmd;
             QByteArray rsp;
 
-            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_RUNNING).arg(chan));
+            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_RUNNING).arg(chan).toLatin1());
             bool ok = writeCmdGetRsp(cmd, rsp);
             rsp = rsp.trimmed();
             if (rsp.size() > 0)
@@ -94,7 +94,7 @@ namespace bias
             return false; 
         }
         QByteArray cmd;
-        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_START).arg(chan));
+        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_START).arg(chan).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -102,14 +102,14 @@ namespace bias
     bool NanoSSRPulse::startAll()
     {
         QByteArray cmd;  
-        cmd.append(QString("[%1]\n").arg(CMD_ID_START_ALL));
+        cmd.append(QString("[%1]\n").arg(CMD_ID_START_ALL).toLatin1());
         return writeCmd(cmd);
     }
 
     bool NanoSSRPulse::stopAll()
     {
         QByteArray cmd;
-        cmd.append(QString("[%1]\n").arg(CMD_ID_STOP_ALL));
+        cmd.append(QString("[%1]\n").arg(CMD_ID_STOP_ALL).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -124,7 +124,7 @@ namespace bias
             return false; 
         }
         QByteArray cmd;
-        cmd.append(QString("[%1,%2,%3]\n").arg(CMD_ID_SET_PERIOD).arg(chan).arg(period));
+        cmd.append(QString("[%1,%2,%3]\n").arg(CMD_ID_SET_PERIOD).arg(chan).arg(period).toLatin1());
         return writeCmd(cmd);
     } 
 
@@ -135,7 +135,7 @@ namespace bias
         {
             QByteArray cmd;
             QByteArray rsp;
-            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_PERIOD).arg(chan));
+            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_PERIOD).arg(chan).toLatin1());
             ok = writeCmdGetRsp(cmd,rsp);
             rsp = rsp.trimmed();
             if (rsp.size() > 0)
@@ -157,7 +157,7 @@ namespace bias
             return false; 
         }
         QByteArray cmd;
-        cmd.append(QString("[%1,%2,%3]\n").arg(CMD_ID_SET_NUM_PULSE).arg(chan).arg(numPulse));
+        cmd.append(QString("[%1,%2,%3]\n").arg(CMD_ID_SET_NUM_PULSE).arg(chan).arg(numPulse).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -168,7 +168,7 @@ namespace bias
         {
             QByteArray cmd;
             QByteArray rsp;
-            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_NUM_PULSE).arg(chan));
+            cmd.append(QString("[%1,%2]\n").arg(CMD_ID_GET_NUM_PULSE).arg(chan).toLatin1());
             ok = writeCmdGetRsp(cmd,rsp);
             rsp = rsp.trimmed();
             if (rsp.size() > 0)
