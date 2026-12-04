@@ -86,6 +86,21 @@ namespace bias
     }
 
 
+    void VideoWriter_avi::finish()
+    {
+        // MJPG: write the queued frames and the indexes now, so the file is complete
+        // when logging stops
+        if (mjpegWriter_)
+        {
+            mjpegWriter_->close();
+            if (mjpegWriter_->failed())
+            {
+                throw RuntimeError(ERROR_VIDEO_WRITER_FINISH, "avi writer unable to write all frames");
+            }
+        }
+    }
+
+
     void VideoWriter_avi::setupOutput(StampedImage stampedImg)
     {
         std::string incrFileName = getUniqueFileName().toStdString();

@@ -30,6 +30,7 @@ namespace bias
                     );
             virtual ~VideoWriter_avi();
             virtual void addFrame(StampedImage stampedImg);
+            virtual void finish();
 
             // Static variables 
             static const int DEFAULT_FOURCC;
