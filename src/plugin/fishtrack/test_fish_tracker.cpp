@@ -177,7 +177,7 @@ int main(int argc, char** argv)
                     allFound = false;
                     continue;
                 }
-                maxErr = std::max(maxErr, std::hypot(ell.x - truth[i].x, ell.y - truth[i].y));
+                maxErr = std::max(maxErr, std::hypot(ell.centerX - truth[i].x, ell.centerY - truth[i].y));
                 maxDTheta = std::max(maxDTheta, angleDiff(ell.theta, truth[i].theta));
             }
         }
@@ -256,7 +256,7 @@ int main(int argc, char** argv)
             double ms = msSince(start);
             totalMs += ms;
             if (f > 0 && ms > maxMs) { maxMs = ms; maxMsFrame = f; }
-            double err = ell.found ? std::hypot(ell.x - m.m10 / m.m00, ell.y - m.m01 / m.m00) : 1e9;
+            double err = ell.found ? std::hypot(ell.centerX - m.m10 / m.m00, ell.centerY - m.m01 / m.m00) : 1e9;
             if (err > 2.0) {
                 nWrong++;
                 continue;
@@ -335,7 +335,7 @@ int main(int argc, char** argv)
             drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
             cv::circle(frame, cv::Point(cvRound(cx + 500), cvRound(cy - 400)), 55, cv::Scalar(0), -1);
             ell = tracker.track(frame, f / fps);
-            if (!ell.found || std::hypot(ell.x - x, ell.y - y) > 30.0) nWrong++;
+            if (!ell.found || std::hypot(ell.centerX - x, ell.centerY - y) > 30.0) nWrong++;
         }
         bool ok = nWrong == 0 && ell.maskFrames > FishTracker::MASK_BOOTSTRAP_FRAMES;
         printf("round blob larger than the fish from the start: %s (wrong frames %d of 60)\n", ok ? "ok" : "FAILED", nWrong);
@@ -374,7 +374,7 @@ int main(int argc, char** argv)
             }
             FishEllipse ell = tracker.track(frame, f / fps);
             if (relearnedAt < 0.0 && tracker.getRelearnCount() > 0) relearnedAt = f / fps;
-            if (f >= nFrames - 75 && ell.found && std::hypot(ell.x - x, ell.y - y) < 30.0) nRightAtEnd++;
+            if (f >= nFrames - 75 && ell.found && std::hypot(ell.centerX - x, ell.centerY - y) < 30.0) nRightAtEnd++;
         }
         bool ok = relearnedAt > 0.0 && relearnedAt < fishFrom / fps && nRightAtEnd >= 70;
         printf("wrong thing learned first, then forgotten: %s (relearned after %.1f s, fish found in %d of the last 75 frames)\n",
@@ -405,7 +405,7 @@ int main(int argc, char** argv)
             if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
             FishEllipse ell = tracker.track(frame, f / fps);
             if (forgotAt < 0.0 && tracker.getRelearnCount() > 0) forgotAt = f / fps;
-            if (f >= nFrames - 75 && ell.found && std::hypot(ell.x - x, ell.y - y) < 30.0) nRightAtEnd++;
+            if (f >= nFrames - 75 && ell.found && std::hypot(ell.centerX - x, ell.centerY - y) < 30.0) nRightAtEnd++;
         }
         bool ok = forgotAt > 0.0 && forgotAt < fishFrom / fps && nRightAtEnd >= 70;
         printf("ghost of the background learned first, forgotten as it does not move: %s (forgotten after %.1f s, fish found in %d of the last 75 frames)\n",
@@ -425,6 +425,7 @@ int main(int argc, char** argv)
         FishTracker tracker;
         tracker.setBackground(bg, params);
         const double fps = 75.8;
+        double maxEyeErr = 0.0;
         int nWrong = 0, nFound = 0;
         for (int f = 0; f < 150; f++) {
             cv::Mat frame = bg.clone();
@@ -440,9 +441,11 @@ int main(int argc, char** argv)
             if (!ell.found) continue;
             nFound++;
             if (angleDiff(ell.theta, theta) > PI / 2.0) nWrong++;
+            cv::Point2d eyes = centre + 28.0 * axis; // the midpoint of the eyes
+            if (f >= 25) maxEyeErr = std::max(maxEyeErr, std::hypot(ell.x - eyes.x, ell.y - eyes.y));
         }
-        bool ok = nFound >= 145 && nWrong == 0;
-        printf("larva turning in place, head from the eyes: %s (found %d of 150, head wrong in %d)\n", ok ? "ok" : "FAILED", nFound, nWrong);
+        bool ok = nFound >= 145 && nWrong == 0 && maxEyeErr < 3.0;
+        printf("larva turning in place, head from the eyes: %s (found %d of 150, head wrong in %d, position at most %.1f px from between the eyes)\n", ok ? "ok" : "FAILED", nFound, nWrong, maxEyeErr);
         if (!ok) failures++;
     }
 
@@ -458,7 +461,7 @@ int main(int argc, char** argv)
             drawFish(frame, 500, 500, 1.0, halfLength, cv::Scalar(value));
             tracker.reset();
             FishEllipse ell = tracker.track(frame, 0.0);
-            bool ok = ell.found && std::hypot(ell.x - 500, ell.y - 500) < 30.0; // the centre of the fish is not where it was drawn from
+            bool ok = ell.found && std::hypot(ell.centerX - 500, ell.centerY - 500) < 30.0; // the centre of the fish is not where it was drawn from
             printf("fish of brightness %d on a background of 60: %s\n", value, ok ? "ok" : "FAILED");
             if (!ok) failures++;
         }
