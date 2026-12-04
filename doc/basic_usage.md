@@ -114,6 +114,17 @@ Logging can be enabled via the **Logging -> Enabled** menu item as illustrated i
 
 BIAS supports several different logging file formats (bmp, jpg, avi, fmf, ufmf) which can be selected via the **Logging -> Format** sub-menu.
 
+#### avi with the MJPG codec
+
+For the avi format with the MJPG codec (the default codec), BIAS uses its own writer instead of OpenCV's:
+
+- Frames are JPEG-compressed on several threads (half the hardware threads, at most 24) with quality 90. At 4504 × 4504 this writes about 155 frames per second instead of about 17.
+- The file is an OpenDML (AVI 2.0) file in segments of at most 1 GB, so it can grow beyond 4 GB. VLC, FFmpeg and OpenCV read such files. Players that read only AVI 1.0 see the frames of the first segment only.
+- The file is complete as soon as logging stops.
+- The quality and the number of threads cannot be changed in the GUI or the JSON configuration.
+
+The other avi codecs (XVID, DIVX, H264, ...) still use OpenCV's writer.
+
 ![logging format menu in BIAS](../images/bias_logging_format_menu.png)
 
 ### Video File…
