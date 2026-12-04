@@ -47,6 +47,9 @@ After image capture is started a live preview image will be shown on the **Previ
 
 The camera settings can be adjusted from the Camera menu located near the top of the GUI window.
 
+> [!NOTE]
+> The settings dialogs (Property Editor, Format7 Settings, Logging Settings, Timer Settings, Auto Naming, Alignment Tools) have no fixed maximum size. With Windows display scaling above 100 % they grow to fit the larger text. The Auto Naming dialog sizes itself to its contents.
+
 ![Camera menu in BIAS](../images/bias_camera_menu.png)
 
 The **Camera** menu contains the following items

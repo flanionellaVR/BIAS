@@ -10,22 +10,13 @@
     <height>220</height>
    </rect>
   </property>
-  <property name="minimumSize">
-   <size>
-    <width>380</width>
-    <height>220</height>
-   </size>
-  </property>
-  <property name="maximumSize">
-   <size>
-    <width>380</width>
-    <height>220</height>
-   </size>
-  </property>
   <property name="windowTitle">
    <string>Video File: Auto Naming</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout_2">
+   <property name="sizeConstraint">
+    <enum>QLayout::SetFixedSize</enum>
+   </property>
    <item>
     <widget class="QGroupBox" name="cameraIdentifierGroupBoxPtr_">
      <property name="sizePolicy">
