@@ -41,6 +41,7 @@ namespace bias
     // second one is dropped and the interval between frames is doubled, so memory
     // stays bounded for a capture of any length.
     const int FishTrackPlugin::MAX_BG_FRAMES = 31;
+    const double FishTrackPlugin::MOTION_PLOT_SECONDS = 300.0;
 
     static const int PREVIEW_LOCK_TRY_MS = 1;
     static const int STATS_TIMER_MS = 500;
@@ -223,6 +224,7 @@ namespace bias
         maxSpeed_ = 0.0;
         speed_ = -1.0;
         havePrevFish_ = false;
+        motion_.clear();
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
@@ -557,6 +559,11 @@ namespace bias
                 lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
             }
             lines << QString("FRAMES");
+            {
+                long seconds = (long)std::max(0.0, timeStamp_);
+                lines << QString("time since start\t%1:%2:%3").arg(seconds / 3600)
+                        .arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'));
+            }
             lines << QString("received\t%1").arg(stats_.framesReceived);
             lines << QString("with the fish\t%1\t%2").arg(stats_.framesFound).arg(percent(stats_.framesFound, stats_.framesReceived));
             for (double window : {10.0, 60.0}) {
@@ -590,6 +597,94 @@ namespace bias
     // The preview with a panel to its right, so that nothing covers the video: the fish
     // mask (head to the right) and, next to it at the same size, the live fish cropped
     // and turned the same way; below them the lines of text. lock is held by the caller.
+    // The speed of the fish over the last MOTION_PLOT_SECONDS, now at the right: per
+    // column of pixels the median (line) and the maximum (faint) of the frames in it.
+    // The scale goes to the 99th percentile of the speeds shown. lock is held by the caller.
+    void FishTrackPlugin::drawSpeedPlot(cv::Mat& panel, cv::Rect place)
+    {
+        const int font = cv::FONT_HERSHEY_SIMPLEX;
+        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
+        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
+        if (motion_.empty()) {
+            return;
+        }
+        const double now = motion_.back().time;
+        std::vector<std::vector<float>> columns(place.width);
+        std::vector<float> all;
+        for (const MotionSample& m : motion_) {
+            if (m.speed < 0.0f) continue;
+            int column = (int)((1.0 - (now - m.time) / MOTION_PLOT_SECONDS) * (place.width - 1));
+            if (column < 0 || column >= place.width) continue;
+            columns[column].push_back(m.speed);
+            all.push_back(m.speed);
+        }
+        if (all.empty()) {
+            return;
+        }
+        size_t k = std::min(all.size() - 1, (size_t)(0.99 * all.size()));
+        std::nth_element(all.begin(), all.begin() + k, all.end());
+        double top = std::max(10.0, (double)all[k]);
+        auto yFor = [&](double v) { return place.y + place.height - 1 - (int)std::min(place.height - 1.0, v / top * (place.height - 1)); };
+        cv::Point last(-1, -1);
+        for (int c = 0; c < place.width; c++) {
+            std::vector<float>& v = columns[c];
+            if (v.empty()) { last = cv::Point(-1, -1); continue; }
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            float median = v[v.size() / 2];
+            float max = *std::max_element(v.begin(), v.end());
+            cv::line(panel, cv::Point(place.x + c, yFor(median)), cv::Point(place.x + c, yFor(max)), cv::Scalar(70, 110, 70), 1);
+            cv::Point p(place.x + c, yFor(median));
+            if (last.x >= 0) cv::line(panel, last, p, cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
+            else cv::circle(panel, p, 0, cv::Scalar(0, 255, 0), 1);
+            last = p;
+        }
+        cv::putText(panel, QString("%1 px/s").arg(top, 0, 'f', 0).toStdString(), cv::Point(place.x + 4, place.y + 14),
+                font, 0.4, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
+        cv::putText(panel, "-5 min", cv::Point(place.x + 4, place.y + place.height - 4), font, 0.4, cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
+        cv::putText(panel, "now", cv::Point(place.x + place.width - 30, place.y + place.height - 4), font, 0.4,
+                cv::Scalar(200, 200, 200), 1, cv::LINE_AA);
+    }
+
+    // A rose of the directions the head pointed to over the last MOTION_PLOT_SECONDS,
+    // in 36 sectors of 10 deg, as in the image (0 deg to the right, y down); the
+    // radius of a sector goes with the square root of its share, so the area does.
+    // The current direction is a line. lock is held by the caller.
+    void FishTrackPlugin::drawDirectionRose(cv::Mat& panel, cv::Rect place)
+    {
+        const int sectors = 36;
+        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
+        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
+        cv::Point2d centre(place.x + place.width / 2.0, place.y + place.height / 2.0);
+        double radius = std::min(place.width, place.height) / 2.0 - 4.0;
+        cv::circle(panel, centre, (int)radius, cv::Scalar(70, 70, 70), 1, cv::LINE_AA);
+        cv::circle(panel, centre, (int)(radius / 2), cv::Scalar(55, 55, 55), 1, cv::LINE_AA);
+        std::vector<int> counts(sectors, 0);
+        for (const MotionSample& m : motion_) {
+            if (!m.found) continue;
+            double a = std::fmod(m.theta + 2.0 * CV_PI, 2.0 * CV_PI);
+            counts[std::min(sectors - 1, (int)(a / (2.0 * CV_PI) * sectors))]++;
+        }
+        int most = *std::max_element(counts.begin(), counts.end());
+        if (most == 0) {
+            return;
+        }
+        for (int i = 0; i < sectors; i++) {
+            if (counts[i] == 0) continue;
+            double r = radius * std::sqrt((double)counts[i] / most);
+            std::vector<cv::Point> sector{cv::Point(cvRound(centre.x), cvRound(centre.y))};
+            for (int s = 0; s <= 4; s++) {
+                double a = (i + s / 4.0) * 2.0 * CV_PI / sectors;
+                sector.push_back(cv::Point(cvRound(centre.x + r * std::cos(a)), cvRound(centre.y + r * std::sin(a))));
+            }
+            cv::fillConvexPoly(panel, sector, cv::Scalar(200, 140, 60), cv::LINE_AA);
+        }
+        const MotionSample& last = motion_.back();
+        if (last.found) {
+            cv::line(panel, centre, cv::Point2d(centre.x + radius * std::cos(last.theta), centre.y + radius * std::sin(last.theta)),
+                    cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
+        }
+    }
+
     cv::Mat FishTrackPlugin::addSidePanel(const cv::Mat& preview, const QStringList& lines)
     {
         const int margin = 8;
@@ -599,8 +694,12 @@ namespace bias
         int insetWidth = std::max(cols * 2, preview.cols / 5);
         cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
         const int panelWidth = 2 * insetSize.width + 3 * margin;
+        // below the text: the speed over the last 5 min, and next to it a rose of the directions
+        const bool plots = !config_.computeBgMode && tracker_.isReady();
+        const int plotHeight = plots ? insetSize.width : 0;
         int panelHeight = std::max(preview.rows, margin + labelHeight + insetSize.height + 2 * margin
-                + lineHeight * ((int)lines.size() + 2)); // +2: the room above the headings
+                + lineHeight * ((int)lines.size() + 2) // +2: the room above the headings
+                + (plots ? plotHeight + labelHeight + 2 * margin : 0));
         cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
         cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
         cv::Rect fishPlace(2 * margin + insetSize.width, margin + labelHeight, insetSize.width, insetSize.height);
@@ -635,6 +734,15 @@ namespace bias
                 }
             }
             y += lineHeight;
+        }
+        if (plots) {
+            y += margin;
+            cv::putText(panel, "speed, last 5 min", cv::Point(margin, y), font, fontScale, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            cv::putText(panel, "direction, last 5 min", cv::Point(2 * margin + insetSize.width, y), font, fontScale,
+                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+            y += labelHeight / 2;
+            drawSpeedPlot(panel, cv::Rect(margin, y, insetSize.width, plotHeight));
+            drawDirectionRose(panel, cv::Rect(2 * margin + insetSize.width, y, insetSize.width, plotHeight));
         }
         cv::Mat video = preview;
         if (panel.rows > preview.rows) {
@@ -963,6 +1071,10 @@ namespace bias
         else {
             havePrevFish_ = false;
             speed_ = -1.0;
+        }
+        motion_.push_back({result.captureTime, (float)speed_, (float)result.ellipse.theta, result.ellipse.found});
+        while (!motion_.empty() && result.captureTime - motion_.front().time > MOTION_PLOT_SECONDS) {
+            motion_.pop_front();
         }
         // for the share of the last 10 s and 60 s; frames skipped count as not found
         recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});

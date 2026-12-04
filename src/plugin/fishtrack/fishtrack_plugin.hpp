@@ -121,6 +121,13 @@ namespace bias
             double speed_ = -1.0;
             bool havePrevFish_ = false;
             double prevFishX_ = 0.0, prevFishY_ = 0.0, prevFishTime_ = 0.0;
+            // the last 5 min of tracked frames, for the plots of the speed and the direction
+            // (speed -1: not known; theta only where found)
+            struct MotionSample { double time; float speed; float theta; bool found; };
+            std::deque<MotionSample> motion_;
+            static const double MOTION_PLOT_SECONDS;
+            void drawSpeedPlot(cv::Mat& panel, cv::Rect place);
+            void drawDirectionRose(cv::Mat& panel, cv::Rect place);
             bool haveFrame_;
             bool warnedNotReady_;
             bool firstLogEntry_;
