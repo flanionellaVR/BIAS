@@ -595,6 +595,8 @@ namespace bias
         if (fish.found && !currentImage_.empty()) {
             fish.x -= currentImageOffset_.x;
             fish.y -= currentImageOffset_.y;
+            fish.centerX -= currentImageOffset_.x; // the crop is around the centre of the ellipse
+            fish.centerY -= currentImageOffset_.y;
             cv::Mat crop = tracker_.cropLikeFishMask(currentImage_, fish, insetSize), inset;
             if (!crop.empty()) {
                 cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
