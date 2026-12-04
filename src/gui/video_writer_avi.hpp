@@ -10,6 +10,8 @@
 #include <QPointer>
 #include <QMutex>
 #include <opencv2/videoio.hpp>
+#include <memory>
+#include "avi_mjpeg_writer.hpp"
 
 namespace bias
 {
@@ -28,6 +30,7 @@ namespace bias
                     );
             virtual ~VideoWriter_avi();
             virtual void addFrame(StampedImage stampedImg);
+            virtual void finish();
 
             // Static variables 
             static const int DEFAULT_FOURCC;
@@ -50,6 +53,8 @@ namespace bias
             double fps_;
             bool isFirst_;
             cv::VideoWriter videoWriter_;
+            std::unique_ptr<AviMjpegWriter> mjpegWriter_;   // MJPG: multithreaded writer
+            static const int MJPG_QUALITY;
             void setupOutput(StampedImage stampedImage);
             static QMutex *videoWriterMutexPtr_;
             
