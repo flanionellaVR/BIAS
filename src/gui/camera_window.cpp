@@ -160,7 +160,44 @@ namespace bias
     }
 
 
-    RtnStatus CameraWindow::connectCamera(bool showErrorDlg) 
+    // What a failed connection most likely means, in plain words, from the error text
+    // of the camera driver (GenICam / GenTL error names and codes)
+    QString CameraWindow::connectErrorExplanation(const QString &errorMsg)
+    {
+        if (errorMsg.contains("GC_ERR_ACCESS_DENIED") || errorMsg.contains("(-1005)"))
+        {
+            return QString(
+                    "The camera refused control: another program or connection is using it. "
+                    "A camera can be controlled by only one program at a time.\n\n"
+                    "What to do:\n"
+                    "- Close other programs that use the camera (another BIAS, ArenaView, ...).\n"
+                    "- If one was just closed or crashed, wait about 5 to 10 seconds: the camera "
+                    "keeps the old connection until its heartbeat times out. Then connect again.\n"
+                    "- Check whether this BIAS is already connected (the button then says Disconnect), "
+                    "for example by a connect command over HTTP.");
+        }
+        if (errorMsg.contains("GC_ERR_TIMEOUT") || errorMsg.contains("(-1011)"))
+        {
+            return QString(
+                    "The camera did not answer in time.\n\n"
+                    "What to do: check the network cable and power of the camera, that the network "
+                    "adapter and the camera are in the same subnet, and that no firewall blocks the "
+                    "camera's traffic. Then connect again.");
+        }
+        if (errorMsg.contains("GC_ERR_NOT_AVAILABLE") || errorMsg.contains("(-1014)")
+                || errorMsg.contains("GC_ERR_INVALID_ID"))
+        {
+            return QString(
+                    "The camera is not available: it may have been unplugged, restarted, or found "
+                    "with a different address.\n\n"
+                    "What to do: wait until the camera has finished starting up, then find cameras "
+                    "again and connect.");
+        }
+        return QString("The camera driver reported the error below.");
+    }
+
+
+    RtnStatus CameraWindow::connectCamera(bool showErrorDlg)
     {
         bool error = false;
         unsigned int errorId;
@@ -220,9 +257,11 @@ namespace bias
         if (error)
         {
             QString msgTitle("Connection Error");
-            QString msgText("Failed to connect camera:\n\nError ID: ");
+            QString msgText("Failed to connect camera.\n\n");
+            msgText += connectErrorExplanation(errorMsg);
+            msgText += "\n\nDetails (error ID ";
             msgText += QString::number(errorId);
-            msgText += "\n\n";
+            msgText += "):\n";
             msgText += errorMsg;
             rtnStatus.success = false;
             rtnStatus.message = msgText;
