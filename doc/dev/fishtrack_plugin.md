@@ -153,7 +153,7 @@ New virtual functions in `BiasPlugin` (defaults do nothing or return empty / fal
 
 ```powershell
 cmake --build build --config Release --target test_fish_tracker
-build\src\plugin\fishtrack\Release\test_fish_tracker.exe [background image] [OpenCV threads]
+build\Release\test_fish_tracker.exe [background image] [OpenCV threads]
 ```
 
 - `build` is your CMake build folder; with Visual Studio the program is in `src\plugin\fishtrack\<config>` below it.
