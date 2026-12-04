@@ -245,7 +245,7 @@ namespace bias
         frameCount_++;
 
         // Cull framesWaitQueue if it starts to grow too large
-        size_t framesWaitQueueSize = framesWaitQueuePtr_ -> size();
+        unsigned int framesWaitQueueSize = static_cast<unsigned int>(framesWaitQueuePtr_ -> size());
         if ( framesWaitQueueSize >  FRAMES_WAIT_MAX_QUEUE_SIZE )
         {
             unsigned int numToCull = framesWaitQueueSize - FRAMES_WAIT_MAX_QUEUE_SIZE/2;
@@ -344,7 +344,7 @@ namespace bias
         } // if (!(framesFinishedSetPtr_ 
 
         framesFinishedSetPtr_ -> acquireLock();
-        size_t framesFinishedSetSize = framesFinishedSetPtr_ -> size();
+        unsigned int framesFinishedSetSize = static_cast<unsigned int>(framesFinishedSetPtr_ -> size());
         framesFinishedSetPtr_ -> releaseLock();
         return framesFinishedSetSize;
     }
