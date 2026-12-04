@@ -607,7 +607,8 @@ namespace bias
         if (motion_.empty()) {
             return;
         }
-        const double now = motion_.back().time;
+        const double secondsPerColumn = MOTION_PLOT_SECONDS / std::max(1, place.width);
+        const long long nowBin = (long long)std::floor(motion_.back().time / secondsPerColumn);
         std::vector<std::vector<float>> columns(place.width);
         std::vector<float> all;
         // smoothed: the mean over a sliding window of the last SMOOTH frames with a speed
@@ -623,7 +624,10 @@ namespace bias
                 window.pop_front();
             }
             float smoothed = (float)(windowSum / window.size());
-            int column = (int)((1.0 - (now - m.time) / MOTION_PLOT_SECONDS) * (place.width - 1));
+            // Columns are fixed spans of time (not offsets from now), so a frame stays in its
+            // column and the plot moves by whole columns: old values do not change.
+            long long bin = (long long)std::floor(m.time / secondsPerColumn);
+            int column = place.width - 1 - (int)(nowBin - bin);
             if (column < 0 || column >= place.width) continue;
             columns[column].push_back(smoothed);
             all.push_back(smoothed);
@@ -633,7 +637,10 @@ namespace bias
         }
         size_t k = std::min(all.size() - 1, (size_t)(0.99 * all.size()));
         std::nth_element(all.begin(), all.begin() + k, all.end());
+        // the scale in steps of 1, 2, 5 times a power of 10, so it changes rarely
         double top = std::max(10.0, (double)all[k]);
+        double step = std::pow(10.0, std::floor(std::log10(top)));
+        top = top <= step ? step : top <= 2.0 * step ? 2.0 * step : top <= 5.0 * step ? 5.0 * step : 10.0 * step;
         auto yFor = [&](double v) { return place.y + place.height - 1 - (int)std::min(place.height - 1.0, v / top * (place.height - 1)); };
         cv::Point last(-1, -1);
         for (int c = 0; c < place.width; c++) {
