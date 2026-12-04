@@ -114,6 +114,9 @@ Logging can be enabled via the **Logging -> Enabled** menu item as illustrated i
 
 BIAS supports several different logging file formats (bmp, jpg, avi, fmf, ufmf) which can be selected via the **Logging -> Format** sub-menu.
 
+> [!NOTE]
+> The ufmf format keeps a background histogram with one counter (4 bytes) per pixel and per histogram bin. Its memory use is width × height × 256 bins × 4 bytes. The number of bins is fixed. For a 4504 × 4504 image this is about 20.8 GB. Make sure the computer has enough memory, or use a smaller ROI.
+
 ![logging format menu in BIAS](../images/bias_logging_format_menu.png)
 
 ### Video File…
