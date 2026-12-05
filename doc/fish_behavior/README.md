@@ -1,84 +1,216 @@
 # Fish behaviour, recordings of 2026-12-04 from 15:00
 
-19 BIAS recordings (`bias_video_cam_0_date_2026_12_04_time_15_05_01` to `..._17_40_17`, 101 minutes, 93 frames/s, cropped 3590 × 3592 px) were tracked again offline. The tracker is the Fish Track plugin code, run with the plugin settings of `fish_config_12.json`. Behaviour metrics were computed from the tracks. The tools and their full definitions are in [tools/fish_analysis](../../tools/fish_analysis/README.md).
+## What was analysed
 
-- Two recordings are excluded from the pooled results and charts because the fish was found in fewer than 50 % of their frames:
-  - 15:05:01 (found in 23 %; the tracker followed the tank edge);
-  - 15:57:00 (only 2 s long).
-- The remaining 17 recordings give 100 minutes of tracking, 82.6 m of swimming and 6026 swim bouts.
-- Units: 1 px = 0.1356 mm. This assumes that the 4 origin points of the configuration are the inner corners of the 450 × 450 mm tank.
+- **Recordings:** 19 BIAS recordings of one *Danionella*, `bias_video_cam_0_date_2026_12_04_time_15_05_01` to `..._17_40_17`. Together 101 minutes, 93 frames/s, cropped to 3590 × 3592 px.
+- **Tracking:** offline, with the Fish Track plugin code (C++, `tools/fish_analysis/fish_measure`) and the plugin settings of `fish_config_12.json`.
+- **Behaviour analysis:** in Python (`tools/fish_analysis/python`, environment from pixi). It replaces the earlier C++ version and gives the same numbers.
+- **How to rerun:** in [tools/fish_analysis](../../tools/fish_analysis/README.md), which also defines every measure.
+- **Excluded from the pooled results:** two recordings where the fish was found in fewer than 50 % of the frames.
+  - 15:05:01 was found in 23 %, because the tracker followed the tank edge.
+  - 15:57:00 is only 2 s long.
+- **Pooled data:** 17 recordings, 100 minutes of tracking, 82.6 m of swimming, 6026 swim bouts.
+- **Units:** 1 px = 0.1356 mm. This assumes the 4 origin points of the configuration are the inner corners of the 450 × 450 mm tank.
 
-## Main results
+## Summary
 
 | Metric | Value |
 |---|---:|
-| recordings | 17 |
 | tracked time | 100.1 min |
 | path | 82.6 m |
 | bouts | 6026 (60.2 per min) |
 | speed median / 95th / 99th pct / max | 3.6 / 58.4 / 76.3 / 405.9 mm/s |
 | bout duration median (5th–95th pct) | 460 ms (225–867) |
-| bout distance median (5th–95th pct) | 11.9 mm (4.6–25.0) |
+| distance per bout median (5th–95th pct) | 11.9 mm (4.6–25.0) |
 | inter-bout interval median (5th–95th pct) | 0.51 s (0.26–3.32) |
 | peak speed per bout median / max | 57.7 / 405.9 mm/s |
-| tail beat frequency median (5th–95th pct) | 7.4 Hz (2.1–13.8) |
+| tail beat frequency, active / passive phase (median) | 11.7 / 5.5 Hz |
 | heading change per bout, median abs (95th pct) | 12.1° (78.4) |
 | left turns of all turns | 47.3 % (1580 left, 1763 right) |
+| same turn direction as the previous turn | 72 % (51 % if turns were random) |
 | angular velocity, abs 99th pct / max | 545 / 4052 °/s |
-| tail angle, abs median / 95th pct / max | 5.7 / 24.9 / 150.5° |
 | distance to the wall, median | 42.2 mm |
 
-Observations:
+**Main observations**
 
-- **Swimming is clearly bout-like.** The fish swims in bouts of about half a second, about one per 0.5 s while it is active, with nearly full stops between them (below).
-- **No turning bias.** Left and right turns are balanced (47 % left). Turns are chained, though: 64–89 % of turns go the same way as the previous one.
-- **Activity falls over the afternoon.** Bouts per minute drop from 60–96 before 16:30 to 39–56 after. Rests longer than 10 s become more common: 29 in 17:15:47 alone. 17:40:17 is the exception (96 bouts/min).
-- **Place preference.** From 16:11 on, the fish stays almost entirely in the east half of the tank (NE and SE quadrants, 0 % NW/SW in 12 of 13 recordings). Check whether that side differs (light, stimulus, temperature, a wall artefact).
-- **Fast events are rare.** 7 escape-like turns (> 90° at > 3000 °/s) and 3 C-bends (head-to-tail curvature > 90°), all in 16:22:55, 16:27:55 and 17:40:17.
+- **Swimming is in bouts.**
+  - A bout lasts about half a second and covers about 12 mm.
+  - The fish starts a new bout about every 0.5 s and nearly stops in between.
+  - Each bout has a short active phase (about 130 ms) with fast tail beats, followed by a longer passive phase (about 320 ms) with slower tail movement.
+- **Turns come in runs.** Left and right are balanced overall, but the fish repeats its last turn direction far more often than chance.
+  - 72 % of consecutive turns go the same way.
+  - 16–19 % of runs are 6 or more turns long, against 2–3 % for random turns.
+- **The walls shape the swimming.**
+  - Within 10 mm of a wall, turns are larger and bouts are shorter.
+  - About 74 % of turns near a wall go away from it.
+- **The fish prefers parts of the tank.**
+  - It spent most time in the east third, along the east wall.
+  - In two long recordings (15:36 and 16:27) it also used the west third.
+  - The centre of the tank was almost never visited.
+- **Activity falls over the afternoon.** The bout rate decreases with the time of day (Spearman r = −0.51 across recordings). There is no regular oscillation within recordings.
+- **Fast events are rare.** There were 7 escape-like turns (> 90° at > 3000 °/s) and 3 C-bends.
 
-![Speed trace](example_speed.png)
+## Maps of the tank
 
-![Tracks](tracks.png)
+- **Cells:** 15 mm; north is up.
+- **Pooling:** all 17 recordings are combined. Grey cells were never visited, or had too little data.
+- **Speed maps:** cells need at least 1 s of tracking (or of swimming). Bout maps place each bout in the cell where it started, and need at least 5 bouts per cell.
 
-![Occupancy](occupancy.png)
+| | |
+|---|---|
+| ![](map_occupancy.png) | ![](map_speed.png) |
+| ![](map_speed_swimming.png) | ![](map_bout_distance.png) |
+| ![](map_bout_peak_speed.png) | ![](map_bout_turn.png) |
+| ![](map_bout_rate.png) | |
 
-## Distributions (pooled)
+- **Occupancy:** the share of time is highest along the east wall, centre to south, and the middle of the tank is empty.
+- **Speed:** the mean speed is lower where the fish lingers (the east third) and higher in rarely visited cells. This is partly a selection effect, because the fish passes through those cells while swimming and does not rest there. While swimming, the speed is similar across the tank: 20–35 mm/s in most cells.
+- **Distance per bout:** about 12–17 mm in most cells. Bouts that start right at the east and south walls are shorter (5–10 mm).
+
+![](map_occupancy_per_recording.png)
+
+![](tracks.png)
+
+## Speed and bouts
+
+![](example_speed.png)
 
 | | |
 |---|---|
 | ![](speed_hist.png) | ![](bout_duration_hist.png) |
 | ![](bout_distance_hist.png) | ![](bout_peak_speed_hist.png) |
-| ![](ibi_hist.png) | ![](turn_angle_hist.png) |
-| ![](bout_ang_vel_hist.png) | ![](tail_beat_hist.png) |
+| ![](ibi_hist.png) | ![](bout_ang_vel_hist.png) |
+
+## Active and passive phase of a bout
+
+Each bout is split at its speed peak:
+- **active:** from the onset to the peak, while the fish accelerates;
+- **passive:** from the peak to the end, while it slows down.
+
+| | active | passive |
+|---|---:|---:|
+| duration, median (5–95 %) | 128 ms (54–257) | 322 ms (118–707) |
+| distance, median (5–95 %) | 4.3 mm (1.3–12.0) | 7.2 mm (2.7–14.7) |
+| tail beats, median (mean) | 1.5 (1.6) | 1.5 (1.9) |
+| tail beat frequency, median (5–95 %) | 11.7 Hz (0–18.6) | 5.5 Hz (1–13) |
+
+- **The passive phase covers most of the distance:** 63 % of the bout distance.
+- **The passive phase is not a pure glide.** In 82 % of bouts the tail is still bent more than 10° after the speed peak, and only 4 % of bouts have no full tail beat in the passive phase.
+- **Long bouts are long in both phases.** Active and passive distance are correlated (Spearman r = 0.55).
+- **Tail beats per whole bout:** most bouts have 2–4 full beats.
+
+| tail beats | 0 | 1 | 2 | 3 | 4 | 5 | 6 | ≥ 7 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| share of bouts | 4 % | 11 % | 21 % | 25 % | 18 % | 11 % | 6 % | 6 % |
+
+| | |
+|---|---|
+| ![](phase_beat_hz.png) | ![](tail_beats_per_bout.png) |
+| ![](phase_duration.png) | ![](phase_distance.png) |
+| ![](phase_active_vs_passive.png) | ![](example_bout_tail.png) |
+
+![](example_tail.png)
+
+## Turns
+
+A turn is a bout that changes the heading by more than 10°. The sign of the heading change agrees with the turn of the path between bouts in 83 % of turns, so "left" is counter-clockwise seen from above.
+
+**Not every bout turns.**
+
+| heading change per bout | share of bouts |
+|---|---:|
+| below 5° | 24 % |
+| below 10° (forward bouts) | 44 % |
+| 10–30° | 34 % |
+| 30–90° | 19 % |
+| above 90° | 4 % |
+
+**Runs of turns in the same direction.** Forward bouts are skipped, and a pause longer than 5 s ends a run. The control puts each recording's turns in random order.
+
+| turns in a row | left runs | random | right runs | random |
+|---|---:|---:|---:|---:|
+| 1 | 42 % | 55 % | 40 % | 51 % |
+| 2 | 18 % | 24 % | 19 % | 25 % |
+| 3 | 12 % | 11 % | 10 % | 12 % |
+| 4 | 7 % | 5 % | 8 % | 6 % |
+| 5 | 5 % | 2 % | 4 % | 3 % |
+| 6 or more | 16 % | 2 % | 19 % | 3 % |
+
+- **The tendency fades over about 6 turns.** The share of turns in the same direction as k turns earlier is 72, 66, 61, 57, 55 and 51 % for k = 1 to 6, against 50 % by chance.
+- **The pattern holds when forward bouts end a run** (the strict count): 80 % of consecutive turns are in the same direction, against 51 % for random turns.
+
+**Left and right turn angles.**
+- The medians are 24.6° (left) and 23.5° (right).
+- Left turns have more large turns: the 95th percentile is 104° against 88°.
+- The difference is small (Kolmogorov–Smirnov D = 0.074). The p values (KS p = 0.0002, Mann–Whitney p = 0.02) overstate the certainty, because the bouts of one fish are not independent.
+
+| | |
+|---|---|
+| ![](turn_runs_skip_forward.png) | ![](turn_runs.png) |
+| ![](turn_same_direction_by_lag.png) | ![](turn_angle_left_right.png) |
+| ![](turn_angle_hist.png) | ![](abs_turn_hist.png) |
+
+## Distance to the wall
+
+| wall distance | bouts | turns | left of turns | median turn | distance per bout | duration | peak speed | turning away from the wall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0–10 mm | 794 | 53 % | 48 % | 31.4° | 9.1 mm | 385 ms | 48 mm/s | 74 % (n = 240) |
+| 10–20 mm | 593 | 57 % | 50 % | 25.6° | 11.6 mm | 460 ms | 57 mm/s | 62 % (n = 177) |
+| 20–40 mm | 1344 | 57 % | 49 % | 23.7° | 12.4 mm | 471 ms | 59 mm/s | 63 % (n = 387) |
+| 40–80 mm | 2281 | 57 % | 47 % | 23.1° | 12.5 mm | 493 ms | 59 mm/s | |
+| > 80 mm | 880 | 56 % | 44 % | 22.2° | 12.6 mm | 487 ms | 60 mm/s | |
+
+"Turning away" covers turns that start within 40 mm of a wall while the fish is heading towards it or along it.
+
+| | |
+|---|---|
+| ![](wall_turn_angle.png) | ![](wall_bout_distance.png) |
+| ![](wall_turn_angle_dist.png) | ![](wall_bout_distance_dist.png) |
+| ![](wall_distance_hist.png) | |
+
+## Change over time
+
+- **Across recordings,** each recording's median was correlated with its time of day:
+  - bout rate falls (Spearman r = −0.51, p = 0.035);
+  - the turn per bout grows (r = 0.50, p = 0.04);
+  - distance per bout (r = 0.37) and bout duration (r = −0.37) show no clear trend (p > 0.1).
+- **Within the three recordings longer than 10 min,** I looked for repeating cycles. The autocorrelation of distance, turn and duration per bout was computed in 10 s bins, with the linear trend removed.
+  - There is no clear regular oscillation, such as longer bouts every 5 minutes.
+  - Most lags stay within the 95 % bound.
+  - The largest values beyond 1 min (0.16–0.45) fall at lags that differ between measures and recordings (4.3–9.2 min).
+
+| | |
+|---|---|
+| ![](time_bout_distance.png) | ![](time_bout_turn.png) |
+| ![](time_bout_duration.png) | ![](time_bout_rate.png) |
+| ![](activity_over_time.png) | ![](speed_p95_over_time.png) |
+
+| | |
+|---|---|
+| ![](acf_15_36_29.png) | ![](acf_16_27_55.png) |
+| ![](acf_17_15_47.png) | |
+
+## Tail, body shape and eyes
+
+| | |
+|---|---|
 | ![](tail_angle_hist.png) | ![](curvature_hist.png) |
-| ![](wall_distance_hist.png) | ![](eye_vergence_hist.png) |
+| ![](tail_beat_hist.png) | ![](eye_vergence_hist.png) |
 
-## Over time
+## Tables and data
 
-![Activity over time](activity_over_time.png)
-
-![Speed over time](speed_p95_over_time.png)
-
-## Tail
-
-![Tail angle trace](example_tail.png)
-
-![Tail during one bout](example_bout_tail.png)
-
-## Per recording
-
-All tables: [report_tables.md](report_tables.md). Data:
-- [recordings.csv](recordings.csv): one row per recording, all metrics;
+- [report_tables.md](report_tables.md): per recording, covering tracking, speed, bouts, turns and saccades, tail and body shape, eyes, rest, and place in the tank.
+- [details.md](details.md): all numbers of the turn, wall, phase and time analyses.
+- [recordings.csv](recordings.csv): one row per recording, with all metrics.
 - [bouts.csv](bouts.csv): one row per bout.
-
-The per-frame tracks are in `D:\flanionellaVR\fish_analysis_out` on the lab PC (not in the repo; 50–300 MB per recording).
+- The per-frame tracks are on the lab PC in `D:\flanionellaVR\fish_analysis_out`, not in the repository (50–300 MB per recording).
 
 ## Caveats
 
-- **Tail.** A ufmf file stores only boxes around moving pixels; everything else comes from a keyframe background. The faint end of the tail fin can be missing, so tail angles and curvatures are underestimates.
-- **Tail beat frequency.** It counts zero crossings at 93 frames/s, so beats faster than about 20 Hz are aliased. The whole-bout median (7.4 Hz) mixes the active phase (median 11.7 Hz) with the slower passive phase (see [details](details/README.md)). Fast beats may be under-sampled or smoothed out, so treat the numbers as lower bounds. The fish is *Danionella*; these values were not compared with published *Danionella* kinematics.
-- **Eyes are not reliable.** Each eye is only a few pixels across, so its angle is quantised. The eye distance is constant at 1.0 mm. The 100–200 eye saccades per minute are mostly noise. The vergence values are reported but should not be interpreted.
-- **Scale.** Everything in mm depends on the 450 mm assumption for the origin points (set `FISH_TANK_MM` to change it).
-- **One configuration for all recordings.** `fish_config_12.json` was used for every recording. Where the crop moved, the offset was found by matching each recording's background to a full-sensor image (match score 0.98–0.996).
-- **Bout detection uses fixed thresholds** (5 / 2.5 mm/s, peak > 10 mm/s). Slow creeping below this is counted as "small shifts".
-- 17:40:17 has 5 gaps longer than 1 s (88.6 % found).
+- **Tail.** A ufmf file stores only boxes around moving pixels, and the rest of the image comes from a keyframe. The faint end of the tail fin can be missing, so tail angles and curvatures are underestimates.
+- **Tail beat frequency.** Beats are counted from sign changes at 93 frames/s, so beats faster than about 20 Hz are aliased and fast beats may be smoothed out. Treat these frequencies as lower bounds. They were not compared with published *Danionella* kinematics.
+- **Eyes are not reliable.** Each eye is only a few pixels across, so its angle is quantised, and the eye distance is constant at about 1 mm. The eye saccade counts in the tables are mostly noise.
+- **Scale.** All mm values depend on the 450 mm assumption for the origin points; set `FISH_TANK_MM` to change it.
+- **One configuration.** `fish_config_12.json` was used for every recording. Where the crop moved, its offset was found by matching each recording's background to a full-sensor image (match 0.98–0.996).
+- **Fixed bout thresholds.** Bouts start above 5 mm/s, end below 2.5 mm/s, and must peak above 10 mm/s. Slower creeping counts as "small shifts".
+- **Statistics.** All results come from one fish, and bouts are pooled across recordings. The p values treat bouts as independent, which they are not.

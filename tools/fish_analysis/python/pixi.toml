@@ -1,0 +1,16 @@
+[workspace]
+channels = ['conda-forge']
+name = "fish-analysis"
+platforms = ['win-64', 'linux-64', 'osx-arm64']
+version = "0.1.0"
+
+[tasks]
+# pixi run report <doc_dir> <prefix> [<prefix> ...]
+report = "python fish_report.py"
+
+[dependencies]
+python = "3.12.*"
+numpy = ">=2.5.5,<3"
+pandas = ">=3.1.2,<4"
+scipy = ">=1.18.1,<2"
+matplotlib = ">=3.11.2,<4"

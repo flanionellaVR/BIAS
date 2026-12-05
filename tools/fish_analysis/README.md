@@ -2,8 +2,13 @@
 
 Offline tools that track the fish in BIAS `.ufmf` recordings again and compute behaviour metrics from the track. The results of the recordings of 2026-12-04 are in [doc/fish_behavior/](../../doc/fish_behavior/README.md).
 
+Tracking is done by `fish_measure` (C++, because it runs the plugin's tracker code). The behaviour analysis is done in Python: `python/`, with its environment from pixi. The C++ `fish_behavior` and `fish_bout_details` were the first version. Their definitions and settings are the same, and on the 2026-12-04 data they give the same bouts and metrics, but they are no longer used for the report.
+
 | File | What it does |
 |---|---|
+| `python/fish_analysis.py` | Loads one recording's `_frames.csv` and `_info.txt` and computes kinematics, swim bouts (with active and passive phase) and all per-recording metrics. |
+| `python/fish_report.py` | Runs `fish_analysis` on all recordings. Writes the tables (`report_tables.md`, `details.md`), the data (`recordings.csv`, `bouts.csv`), the charts and the tank maps (occupancy, speed, distance, peak speed, turn and bout rate per area). |
+| `python/pixi.toml` | Python environment: `pixi run report <doc_dir> <prefix>...`. |
 | `fish_measure.cpp` | Tracks the fish in one `.ufmf` with the Fish Track code (`src/plugin/fishtrack/fish_tracker.cpp`) and the plugin settings of a BIAS configuration file. Per frame it also measures the midline of the body and the two eyes. Writes `<prefix>_frames.csv`, `<prefix>_info.txt`, `<prefix>_background.png`, `<prefix>_qc.jpg`. |
 | `fish_behavior.cpp` | Reads the tables of one or more recordings and writes the metrics (`report_tables.md`, `recordings.csv`, `bouts.csv`) and charts (`.png`). |
 | `fish_bout_details.cpp` | Reads `bouts.csv` and answers follow-up questions: runs of turns in the same direction (against a shuffled control), left and right turn angles, effects of the wall distance, active and passive bout phase, change over time and autocorrelation. Writes `<doc_dir>/details/`. |
@@ -30,9 +35,10 @@ cmake --build tools/fish_analysis/build --config Release
     -Config C:\Users\labadmin\Desktop\fish_config_12.json -SensorBackground C:\Users\labadmin\Desktop\fish11.png `
     -Out D:\flanionellaVR\fish_analysis_out -Parallel 5
 
-# 2. metrics and charts of all tracked recordings
+# 2. metrics, charts and maps of all tracked recordings (Python, environment from pixi)
 $p = Get-ChildItem D:\flanionellaVR\fish_analysis_out -Filter *_frames.csv | ForEach-Object { $_.FullName -replace '_frames\.csv$','' }
-.\tools\fish_analysis\build\Release\fish_behavior.exe doc\fish_behavior $p
+cd tools\fish_analysis\python
+pixi run report ..\..\..\doc\fish_behavior @p
 ```
 
 ## How fish_measure works
@@ -48,11 +54,11 @@ $p = Get-ChildItem D:\flanionellaVR\fish_analysis_out -Filter *_frames.csv | For
    - tail tip offset: distance of the tail tip from the line of the head.
 6. **Eyes.** In the front 35 % of the body, pixels at least 0.6 of the largest difference there; the two largest such spots side by side across the body are the eyes. Each eye's angle is the orientation of its spot (second moments) against the body axis, positive counter-clockwise; vergence is left minus right.
 
-Positions in the table are given twice: the tracker's position (the midpoint of the eyes) and the centre of the ellipse, in sensor pixels; `x_mm`, `y_mm` are the eye midpoint from the origin with y up. `fish_behavior` uses the centre of the ellipse, which is steadier.
+Positions in the table are given twice: the tracker's position (the midpoint of the eyes) and the centre of the ellipse, in sensor pixels; `x_mm`, `y_mm` are the eye midpoint from the origin with y up. The behaviour analysis uses the centre of the ellipse, which is steadier.
 
-## How fish_behavior works
+## How the behaviour analysis works
 
-All settings are constants at the top of `fish_behavior.cpp`.
+All settings are constants at the top of `python/fish_analysis.py` (bouts, turns, saccades) and `python/fish_report.py` (runs of turns, maps, time bins). Further analyses, all written by `fish_report.py`: runs of turns in the same direction against a shuffled control, left and right turn angles, effects of the wall distance (including turning away from the wall), the active (onset to speed peak) and passive (peak to end) phase of each bout, change over time, and autocorrelation in the long recordings.
 
 - **Gaps** of up to 5 frames are interpolated. Steps faster than 600 mm/s are tracking jumps and start a new segment.
 - **Smoothing.** The position and the heading are smoothed with a centred moving mean over 5 frames (54 ms at 93 frames/s). Speed and angular velocity are central differences of the smoothed values.
