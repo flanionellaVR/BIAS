@@ -76,7 +76,7 @@ The per-frame tracks are in `D:\flanionellaVR\fish_analysis_out` on the lab PC (
 ## Caveats
 
 - **Tail.** A ufmf file stores only boxes around moving pixels; everything else comes from a keyframe background. The faint end of the tail fin can be missing, so tail angles and curvatures are underestimates.
-- **Tail beat frequency.** It counts zero crossings at 93 frames/s, so beats faster than about 20 Hz are aliased. A median of 7.4 Hz is low for larval zebrafish (typically 20–35 Hz), which suggests that individual beats are under-sampled or smoothed out. Treat this number as a lower bound.
+- **Tail beat frequency.** It counts zero crossings at 93 frames/s, so beats faster than about 20 Hz are aliased. The whole-bout median (7.4 Hz) mixes the active phase (median 11.7 Hz) with the slower passive phase (see [details](details/README.md)). Fast beats may be under-sampled or smoothed out, so treat the numbers as lower bounds. The fish is *Danionella*; these values were not compared with published *Danionella* kinematics.
 - **Eyes are not reliable.** Each eye is only a few pixels across, so its angle is quantised. The eye distance is constant at 1.0 mm. The 100–200 eye saccades per minute are mostly noise. The vergence values are reported but should not be interpreted.
 - **Scale.** Everything in mm depends on the 450 mm assumption for the origin points (set `FISH_TANK_MM` to change it).
 - **One configuration for all recordings.** `fish_config_12.json` was used for every recording. Where the crop moved, the offset was found by matching each recording's background to a full-sensor image (match score 0.98–0.996).

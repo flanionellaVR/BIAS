@@ -14,3 +14,6 @@ target_link_libraries(fish_measure ${OpenCV_LIBS})
 
 add_executable(fish_behavior fish_behavior.cpp)
 target_link_libraries(fish_behavior ${OpenCV_LIBS})
+
+add_executable(fish_bout_details fish_bout_details.cpp)
+target_link_libraries(fish_bout_details ${OpenCV_LIBS})

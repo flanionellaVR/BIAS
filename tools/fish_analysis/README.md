@@ -6,6 +6,7 @@ Offline tools that track the fish in BIAS `.ufmf` recordings again and compute b
 |---|---|
 | `fish_measure.cpp` | Tracks the fish in one `.ufmf` with the Fish Track code (`src/plugin/fishtrack/fish_tracker.cpp`) and the plugin settings of a BIAS configuration file. Per frame it also measures the midline of the body and the two eyes. Writes `<prefix>_frames.csv`, `<prefix>_info.txt`, `<prefix>_background.png`, `<prefix>_qc.jpg`. |
 | `fish_behavior.cpp` | Reads the tables of one or more recordings and writes the metrics (`report_tables.md`, `recordings.csv`, `bouts.csv`) and charts (`.png`). |
+| `fish_bout_details.cpp` | Reads `bouts.csv` and answers follow-up questions: runs of turns in the same direction (against a shuffled control), left and right turn angles, effects of the wall distance, active and passive bout phase, change over time and autocorrelation. Writes `<doc_dir>/details/`. |
 | `run_all.ps1` | Runs `fish_measure` over all recordings of a folder in a time range, several at a time. |
 | `ufmf_reader.hpp` | Reads BIAS `.ufmf` files (variable box size). |
 | `plot.hpp` | Small static charts drawn with OpenCV. |

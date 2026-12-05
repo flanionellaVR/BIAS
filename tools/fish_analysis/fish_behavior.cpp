@@ -54,6 +54,10 @@ struct Bout
     double t0, t1, dur, dist, peakSpeed, meanSpeed, dHeading, peakAngVel, maxTail, beatHz, ibi;
     double x0, y0, wallDist;
     int beats;
+    // active (onset to the speed peak: the fish accelerates) and passive (peak to the end: it glides) phase
+    double durAct = NaN, durPas = NaN, distAct = NaN, distPas = NaN, beatsAct = NaN, beatsPas = NaN, hzAct = NaN, hzPas = NaN;
+    double tailEnd = NaN; // seconds from the onset to the last frame with the tail bent more than 10 deg from its median
+    double heading0 = NaN; // heading at the onset (deg, 0 = east, counter-clockwise)
 };
 
 struct Rec
@@ -273,6 +277,35 @@ static void analyse(Rec& r)
         }
         b.beats = changes / 2;
         b.beatHz = b.dur > 0 && ta.size() > 5 ? 0.5 * changes / b.dur : NaN;
+        // active and passive phase, split at the speed peak
+        {
+            size_t pk = a;
+            for (size_t i = a; i <= e; i++) if (std::isfinite(sp[i]) && (!std::isfinite(sp[pk]) || sp[i] > sp[pk])) pk = i;
+            auto distOf = [&](size_t u, size_t v) { double d = 0; for (size_t i = u; i < v; i++) if (std::isfinite(xs[i]) && std::isfinite(xs[i + 1])) d += std::hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]); return d; };
+            auto halfBeats = [&](size_t u, size_t v, int& nOk) {
+                int ch = 0; double pv = NaN; nOk = 0;
+                for (size_t i = u; i <= v; i++) {
+                    if (!r.rows[i].bodyOk) continue;
+                    nOk++;
+                    double d = r.rows[i].tail - med;
+                    if (std::abs(d) < 3.0) continue;
+                    if (std::isfinite(pv) && (d > 0) != (pv > 0)) ch++;
+                    pv = d;
+                }
+                return ch;
+            };
+            b.durAct = t[pk] - t[a]; b.durPas = t[e] - t[pk];
+            b.distAct = distOf(a, pk); b.distPas = distOf(pk, e);
+            int na = 0, np = 0;
+            int ca = halfBeats(a, pk, na), cp = halfBeats(pk, e, np);
+            if (std::isfinite(med)) {
+                b.beatsAct = 0.5 * ca; b.beatsPas = 0.5 * cp;
+                b.hzAct = b.durAct > 0.02 && na > 2 ? 0.5 * ca / b.durAct : NaN;
+                b.hzPas = b.durPas > 0.02 && np > 2 ? 0.5 * cp / b.durPas : NaN;
+                for (size_t i = a; i <= e; i++) if (r.rows[i].bodyOk && std::abs(r.rows[i].tail - med) > 10.0) b.tailEnd = t[i] - t[a];
+            }
+            b.heading0 = std::isfinite(hs[a]) ? std::fmod(std::fmod(hs[a], 360.0) + 360.0, 360.0) : NaN;
+        }
         b.ibi = std::isfinite(prevStart) ? b.t0 - prevStart : NaN;
         prevStart = b.t0;
         b.x0 = xs[a]; b.y0 = ys[a];
@@ -482,12 +515,18 @@ int main(int argc, char** argv)
     for (auto& r : allRecs) { fprintf(rc, "%s", r.name.c_str()); for (auto& kv : r.m) fprintf(rc, ",%.4g", kv.second); fprintf(rc, "\n"); }
     fclose(rc);
     FILE* bc = fopen((doc + "/bouts.csv").c_str(), "w");
-    fprintf(bc, "recording,t_start_s,duration_ms,distance_mm,peak_speed_mm_s,mean_speed_mm_s,heading_change_deg,peak_ang_vel_deg_s,max_tail_deg,tail_beats,tail_beat_hz,ibi_s,x_mm,y_mm,wall_dist_mm\n");
+    fprintf(bc, "recording,t_start_s,duration_ms,distance_mm,peak_speed_mm_s,mean_speed_mm_s,heading_change_deg,peak_ang_vel_deg_s,max_tail_deg,tail_beats,tail_beat_hz,ibi_s,x_mm,y_mm,wall_dist_mm,"
+                "active_ms,passive_ms,active_mm,passive_mm,active_beats,passive_beats,active_hz,passive_hz,tail_end_ms,heading_start_deg\n");
     std::vector<Bout> all;
+    auto cell = [](double v, int d) { if (!std::isfinite(v)) return std::string(); char s[32]; snprintf(s, sizeof s, "%.*f", d, v); return std::string(s); };
     for (auto& r : recs) for (auto& b : r.bouts) {
         all.push_back(b);
-        fprintf(bc, "%s,%.3f,%.0f,%.2f,%.1f,%.1f,%.1f,%.0f,%.1f,%d,%.1f,%.3f,%.1f,%.1f,%.1f\n", b.rec.c_str(), b.t0, b.dur * 1000, b.dist, b.peakSpeed,
-                b.meanSpeed, b.dHeading, b.peakAngVel, b.maxTail, b.beats, b.beatHz, b.ibi, b.x0, b.y0, b.wallDist);
+        fprintf(bc, "%s,%.3f,%.0f,%.2f,%.1f,%.1f,%s,%.0f,%.1f,%d,%s,%s,%s,%s,%s", b.rec.c_str(), b.t0, b.dur * 1000, b.dist, b.peakSpeed,
+                b.meanSpeed, cell(b.dHeading, 1).c_str(), b.peakAngVel, b.maxTail, b.beats, cell(b.beatHz, 1).c_str(), cell(b.ibi, 3).c_str(),
+                cell(b.x0, 1).c_str(), cell(b.y0, 1).c_str(), cell(b.wallDist, 1).c_str());
+        fprintf(bc, ",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n", cell(b.durAct * 1000, 0).c_str(), cell(b.durPas * 1000, 0).c_str(), cell(b.distAct, 2).c_str(),
+                cell(b.distPas, 2).c_str(), cell(b.beatsAct, 1).c_str(), cell(b.beatsPas, 1).c_str(), cell(b.hzAct, 1).c_str(), cell(b.hzPas, 1).c_str(),
+                cell(b.tailEnd * 1000, 0).c_str(), cell(b.heading0, 1).c_str());
     }
     fclose(bc);
 
