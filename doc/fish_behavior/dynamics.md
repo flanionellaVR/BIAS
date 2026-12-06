@@ -51,3 +51,59 @@ Of the inter-bout turns after a turning bout, 61 % continue in the direction of 
 
 Caveat: the heading at rest comes from the fitted ellipse and jitters by a few degrees; changes of a few degrees are within that noise.
 
+## The longest inter-bout periods
+
+All 2066 inter-bout periods (one row each in [rests.csv](rests.csv)); long rests: longer than 5 s.
+
+Median 0.31 s, 90th pct 3.9 s, 99th pct 14.5 s, longest 22 s. Long rests: 170 (8.2 % of periods) take 27.2 min, 27 % of the 101 min recorded; periods over 30 s: 0 (0 % of the time).
+
+Above 1 s (573 periods) the durations fall off much more slowly than an exponential with the same mean (KS D = 0.12); a power law with exponent 1.87 follows the tail better. Long rests are not just an unlucky run of a constant chance to start a bout: the longer the fish has rested, the less likely it is to start one in the next second.
+
+### The 20 longest
+
+| recording | at (min into it) | length (s) | wall distance (mm) | drift (mm) | heading change (deg) | next bout: distance (mm) | peak (mm/s) | abs turn (deg) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17:12:02 | 0.3 | 22 | 49.4 | 1.3 | 20.1 | 9.4 | 45.8 | 17.2 |
+| 16:58:05 | 3.8 | 22 | 31.1 | 1.5 | -22.8 | 3.3 | 36.8 | 17.2 |
+| 17:15:47 | 19.0 | 20 | 59.9 | 0.1 | 1.3 | 9.8 | 49.0 | 7.2 |
+| 16:58:05 | 1.8 | 19 | 32.1 | 0.8 | 18.5 | 6.8 | 34.9 | 26.8 |
+| 17:12:02 | 0.8 | 19 | 46.5 | 0.4 | 11.7 | 12.5 | 50.8 | 0.9 |
+| 17:15:47 | 13.7 | 18 | 30.8 | 2.8 | -29.0 | 10.3 | 51.3 | 31.7 |
+| 17:15:47 | 8.5 | 18 | 13.4 | 2.1 | -4.6 | 16.6 | 61.2 | 39.2 |
+| 16:46:06 | 1.1 | 18 | 35.5 | 1.1 | -24.1 | 11.3 | 32.9 | 83.6 |
+| 17:03:02 | 3.8 | 17 | 26.5 | 1.3 | 1.1 | 8.2 | 40.0 | 4.2 |
+| 16:27:55 | 14.4 | 17 | 17.8 | 0.3 | -3.7 | 5.1 | 25.7 | 72.5 |
+| 16:58:05 | 2.7 | 17 | 50.9 | 0.1 | -15.4 | 16.8 | 55.6 | 18.0 |
+| 16:27:55 | 15.1 | 16 | 49.8 | 0.6 | -18.3 | 16.5 | 69.7 | 28.8 |
+| 17:15:47 | 6.1 | 16 | 69.8 | 1.0 | 18.2 | 18.5 | 52.3 | 13.4 |
+| 16:46:06 | 2.2 | 16 | 22.0 | 0.6 | -10.4 | 6.4 | 29.8 | 79.8 |
+| 16:27:55 | 6.2 | 15 | 13.5 | 1.5 | 0.8 | 6.0 | 27.6 | 51.1 |
+| 17:15:47 | 2.9 | 15 | 32.2 | 0.8 | 14.4 | 11.3 | 55.8 | 5.0 |
+| 17:15:47 | 17.6 | 15 | 93.5 | 0.8 | 0.2 | 17.1 | 58.9 | 7.4 |
+| 16:46:06 | 0.2 | 15 | 7.4 | 1.2 | -14.0 | 9.5 | 42.4 | 16.0 |
+| 16:27:55 | 5.2 | 15 | 18.5 | 0.8 | 21.1 | 7.2 | 27.9 | 97.1 |
+| 16:52:49 | 1.3 | 15 | 65.0 | 2.5 | -57.6 | 10.3 | 49.3 | 46.4 |
+
+### Long rests against short ones
+
+Medians; short: up to 1 s. p: Mann-Whitney U (periods pooled, not independent).
+
+| | short (n=1493) | long (n=170) | p |
+|---|---:|---:|---:|
+| wall distance at the rest (mm) | 40.4 | 36.9 | 0.91 |
+| drift during the rest (mm) | 0.22 | 0.75 | 8.1e-38 |
+| bout before: distance (mm) | 10.2 | 11.4 | 0.0029 |
+| bout before: peak speed (mm/s) | 49.1 | 50.5 | 0.3 |
+| bout before: abs turn (deg) | 11.1 | 10.3 | 0.52 |
+| bout after: distance (mm) | 10.1 | 11.2 | 0.021 |
+| bout after: peak speed (mm/s) | 51.3 | 48.2 | 0.00055 |
+| bout after: abs turn (deg) | 13.1 | 30.7 | 4.5e-13 |
+| bout after: duration (ms) | 493 | 482 | 0.34 |
+| bout after: tail beats | 3.0 | 3.0 | 0.27 |
+
+24 % of long rests are within 20 mm of a wall (all periods: 28 %). Heading drift during long rests: median abs 10.9 deg, 1.11 deg/s.
+
+Share of each recording spent in long rests against its time of day: Spearman r = 0.66 (p = 0.0042).
+
+Spearman r of the rest length with the next bout's peak speed -0.25, distance -0.12, abs turn 0.27; with the previous bout's distance 0.01.
+

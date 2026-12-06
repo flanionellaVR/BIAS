@@ -7,6 +7,8 @@ version = "0.1.0"
 [tasks]
 # pixi run report <doc_dir> <prefix> [<prefix> ...]
 report = "python fish_report.py"
+# render doc/fish_behavior/fish_behavior_paper.qmd to PDF (Typst, no LaTeX needed)
+paper = "quarto render ../../../doc/fish_behavior/fish_behavior_paper.qmd --to typst"
 
 [dependencies]
 python = "3.12.*"
@@ -14,3 +16,4 @@ numpy = ">=2.5.5,<3"
 pandas = ">=3.1.2,<4"
 scipy = ">=1.18.1,<2"
 matplotlib = ">=3.11.2,<4"
+quarto = ">=1.11.9,<2"

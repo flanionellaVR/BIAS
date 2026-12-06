@@ -857,7 +857,137 @@ def dynamics(doc, recs, bouts, charts):
         ax.set(title="Inter-bout heading change against period length", xlabel="inter-bout period (s, log)", ylabel="net heading change (deg, clipped ±90)")
         save(fig, doc, "ibp_turn_vs_duration", charts)
         ibp.to_csv(doc / "inter_bout.csv", index=False, float_format="%.3f")
+    md += long_rests(doc, recs, charts)
     (doc / "dynamics.md").write_text("".join(md), encoding="utf-8")
+
+
+LONG_REST_S = 5.0        # inter-bout periods longer than this are long rests
+
+
+def long_rests(doc, recs, charts):
+    """The longest inter-bout periods: how long, where, what happens during them, before and after."""
+    rows = []
+    for r in recs:
+        f, rb = r.frames, r.bouts
+        if len(rb) < 2:
+            continue
+        t, x, y, h = (f[c].to_numpy() for c in ("t", "x", "y", "heading"))
+        for k in range(len(rb) - 1):
+            p, q = rb.iloc[k], rb.iloc[k + 1]
+            e, n_ = int(p.i_end), int(q.i_start)
+            if n_ - e <= 1:
+                continue
+            u, w = e + IBP_PAD, n_ - IBP_PAD
+            ok = w > u and np.isfinite([x[u], y[u], x[w], y[w]]).all()
+            seg = np.isfinite(x[e:n_ + 1])
+            rows.append(dict(
+                recording=r.name, clock=r.clock, start_min=r.start_min + t[e] / 60, t_s=t[e], dur_s=t[n_] - t[e],
+                x=x[e], y=y[e], wall=float(fa.wall_distance(x[e], y[e])) if np.isfinite(x[e]) else np.nan,
+                drift_mm=float(np.hypot(x[w] - x[u], y[w] - y[u])) if ok else np.nan,
+                dh=float(h[w] - h[u]) if ok and np.isfinite([h[u], h[w]]).all() else np.nan,
+                tracked=float(seg.mean()),
+                prev_dist=p.distance_mm, prev_peak=p.peak_speed_mm_s, prev_turn=abs(p.heading_change_deg), prev_dur=p.duration_ms,
+                next_dist=q.distance_mm, next_peak=q.peak_speed_mm_s, next_turn=abs(q.heading_change_deg), next_dur=q.duration_ms,
+                next_beats=q.tail_beats))
+    R = pd.DataFrame(rows)
+    if not len(R):
+        return []
+    R.to_csv(doc / "rests.csv", index=False, float_format="%.3f")
+    L = R[R.dur_s > LONG_REST_S]
+    S = R[R.dur_s <= 1.0]
+    tot = sum(r.m["duration_s"] for r in recs)
+    md = [f"## The longest inter-bout periods\n\nAll {len(R)} inter-bout periods (one row each in [rests.csv](rests.csv)); long rests: longer than {LONG_REST_S:g} s.\n\n"]
+    q = R.dur_s.quantile([.5, .9, .99])
+    md.append(f"Median {q[.5]:.2f} s, 90th pct {q[.9]:.1f} s, 99th pct {q[.99]:.1f} s, longest {R.dur_s.max():.0f} s. "
+              f"Long rests: {len(L)} ({100 * len(L) / len(R):.1f} % of periods) take {L.dur_s.sum() / 60:.1f} min, "
+              f"{100 * L.dur_s.sum() / tot:.0f} % of the {tot / 60:.0f} min recorded; periods over 30 s: {int((R.dur_s > 30).sum())} "
+              f"({100 * R.dur_s[R.dur_s > 30].sum() / tot:.0f} % of the time).\n\n")
+
+    # survival on log-log, with an exponential of the same mean for comparison
+    d = np.sort(R.dur_s.to_numpy())
+    surv = 1 - np.arange(len(d)) / len(d)
+    tail = d[d > 1]
+    lam = 1 / np.mean(tail - 1)
+    # power-law exponent of the tail above 1 s (maximum likelihood)
+    alpha = 1 + len(tail) / np.sum(np.log(tail / 1.0))
+    fig, ax = plt.subplots(figsize=(5.8, 3.8))
+    ax.loglog(d, surv, color=BLUE, label="measured")
+    xx = np.logspace(0, np.log10(d.max()), 100)
+    p1 = (d > 1).mean()
+    ax.loglog(xx, p1 * np.exp(-lam * (xx - 1)), color=ORANGE, linestyle="--", label="exponential (same mean above 1 s)")
+    ax.loglog(xx, p1 * xx ** (1 - alpha), color=GREEN, linestyle=":", label=f"power law, exponent {alpha:.2f}")
+    ax.set(title="How long the inter-bout periods last", xlabel="inter-bout period (s)", ylabel="share of periods at least this long", ylim=(1 / len(d) / 2, 1.2))
+    ax.legend(fontsize=8)
+    save(fig, doc, "rest_survival", charts)
+    ks_exp = stats.kstest(tail - 1, "expon", args=(0, 1 / lam))
+    md.append(f"Above 1 s ({len(tail)} periods) the durations fall off much more slowly than an exponential with the same mean "
+              f"(KS D = {ks_exp.statistic:.2f}); a power law with exponent {alpha:.2f} follows the tail better. Long rests are not just "
+              f"an unlucky run of a constant chance to start a bout: the longer the fish has rested, the less likely it is to start one in the next second.\n\n")
+
+    md.append("### The 20 longest\n\n| recording | at (min into it) | length (s) | wall distance (mm) | drift (mm) | heading change (deg) | next bout: distance (mm) | peak (mm/s) | abs turn (deg) |\n"
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+    for z in R.nlargest(20, "dur_s").itertuples():
+        md.append(f"| {z.clock} | {z.t_s / 60:.1f} | {z.dur_s:.0f} | {fmt(z.wall)} | {fmt(z.drift_mm)} | {fmt(z.dh)} | {fmt(z.next_dist)} | {fmt(z.next_peak)} | {fmt(z.next_turn)} |\n")
+
+    md.append(f"\n### Long rests against short ones\n\nMedians; short: up to 1 s. p: Mann-Whitney U (periods pooled, not independent).\n\n"
+              "| | short (n={}) | long (n={}) | p |\n|---|---:|---:|---:|\n".format(len(S), len(L)))
+    for col, lab, dg in (("wall", "wall distance at the rest (mm)", 1), ("drift_mm", "drift during the rest (mm)", 2),
+                         ("prev_dist", "bout before: distance (mm)", 1), ("prev_peak", "bout before: peak speed (mm/s)", 1),
+                         ("prev_turn", "bout before: abs turn (deg)", 1), ("next_dist", "bout after: distance (mm)", 1),
+                         ("next_peak", "bout after: peak speed (mm/s)", 1), ("next_turn", "bout after: abs turn (deg)", 1),
+                         ("next_dur", "bout after: duration (ms)", 0), ("next_beats", "bout after: tail beats", 1)):
+        a, b = S[col].dropna(), L[col].dropna()
+        pv = stats.mannwhitneyu(a, b).pvalue if len(a) > 3 and len(b) > 3 else np.nan
+        md.append(f"| {lab} | {fmt(a.median(), dg)} | {fmt(b.median(), dg)} | {pv:.2g} |\n")
+    near = (L.wall < 20).mean()
+    md.append(f"\n{100 * near:.0f} % of long rests are within 20 mm of a wall (all periods: {100 * (R.wall < 20).mean():.0f} %). "
+              f"Heading drift during long rests: median abs {fmt(L.dh.abs().median())} deg, {fmt((L.dh.abs() / L.dur_s).median(), 2)} deg/s.\n\n")
+
+    # where and when
+    fig, axs = plt.subplots(1, 2, figsize=(10.4, 4.4))
+    ax = axs[0]
+    ax.scatter(R.x, R.y, s=2, color=GRID, linewidths=0, label="all periods", rasterized=True)
+    sc = ax.scatter(L.x, L.y, s=6 + 2 * np.sqrt(L.dur_s), c=np.log10(L.dur_s), cmap=RAMP, linewidths=0, label=f"long rests (> {LONG_REST_S:g} s)")
+    tank_axes(ax)
+    ax.set_title("Where the long rests happen")
+    cb = fig.colorbar(sc, ax=ax, shrink=0.8)
+    cb.set_label("rest length (s, log10)", color=INK2)
+    cb.outline.set_visible(False)
+    ax.legend(fontsize=7.5, loc="lower left")
+    ax = axs[1]
+    per = []
+    for r in recs:
+        rr = R[R.recording == r.name]
+        per.append((r.start_min, 100 * rr.dur_s[rr.dur_s > LONG_REST_S].sum() / r.m["duration_s"], r.m["duration_s"]))
+    per = np.array(per)
+    ax.scatter(per[:, 0], per[:, 1], s=10 + per[:, 2] / 20, color=BLUE)
+    rho = stats.spearmanr(per[:, 0], per[:, 1])
+    ax.set(title=f"Time in long rests per recording (Spearman r = {rho[0]:.2f})", xlabel="recording start (min since 15:00)", ylabel="% of the recording in long rests")
+    save(fig, doc, "rest_long_where_when", charts)
+    md.append(f"Share of each recording spent in long rests against its time of day: Spearman r = {rho[0]:.2f} (p = {rho[1]:.2g}).\n\n")
+
+    # what follows: next bout against the preceding rest length
+    fig, axs = plt.subplots(1, 3, figsize=(11.4, 3.3))
+    edges = np.array([0, 0.25, 0.5, 1, 2, 5, 10, 30, 1e9])
+    labs = ["<0.25", "0.25-0.5", "0.5-1", "1-2", "2-5", "5-10", "10-30", ">30"]
+    g = pd.cut(R.dur_s, edges, labels=labs)
+    for ax, (col, lab) in zip(axs, (("next_dist", "distance (mm)"), ("next_peak", "peak speed (mm/s)"), ("next_turn", "abs turn (deg)"))):
+        med = R.groupby(g, observed=False)[col].median()
+        q1 = R.groupby(g, observed=False)[col].quantile(.25)
+        q3 = R.groupby(g, observed=False)[col].quantile(.75)
+        xs = np.arange(len(labs))
+        ax.fill_between(xs, q1, q3, color=BLUE, alpha=0.18, linewidth=0)
+        ax.plot(xs, med, color=BLUE, marker="o", markersize=4)
+        ax.set_xticks(xs, labs, rotation=45, fontsize=7.5)
+        ax.set(title=f"Next bout: {lab}", xlabel="preceding rest (s)")
+    save(fig, doc, "rest_next_bout", charts)
+    rn = stats.spearmanr(R.dur_s, R.next_peak, nan_policy="omit")[0]
+    rt = stats.spearmanr(R.dur_s, R.next_turn, nan_policy="omit")[0]
+    rd = stats.spearmanr(R.dur_s, R.next_dist, nan_policy="omit")[0]
+    rp = stats.spearmanr(R.dur_s, R.prev_dist, nan_policy="omit")[0]
+    md.append(f"Spearman r of the rest length with the next bout's peak speed {rn:.2f}, distance {rd:.2f}, abs turn {rt:.2f}; "
+              f"with the previous bout's distance {rp:.2f}.\n\n")
+    return md
 
 
 if __name__ == "__main__":

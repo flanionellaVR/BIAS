@@ -39,6 +39,9 @@ cmake --build tools/fish_analysis/build --config Release
 $p = Get-ChildItem D:\flanionellaVR\fish_analysis_out -Filter *_frames.csv | ForEach-Object { $_.FullName -replace '_frames\.csv$','' }
 cd tools\fish_analysis\python
 pixi run report ..\..\..\doc\fish_behavior @p
+
+# 3. the paper (doc/fish_behavior/fish_behavior_paper.qmd, numbers written in by hand) to PDF with Quarto and Typst
+pixi run paper
 ```
 
 ## How fish_measure works

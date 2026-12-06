@@ -1,5 +1,7 @@
 # Fish behaviour, recordings of 2026-12-04 from 15:00
 
+All findings are also written up as a paper: [fish_behavior_paper.pdf](fish_behavior_paper.pdf), with its Quarto source [fish_behavior_paper.qmd](fish_behavior_paper.qmd).
+
 ## What was analysed
 
 - **Recordings:** 19 BIAS recordings of one *Danionella*, `bias_video_cam_0_date_2026_12_04_time_15_05_01` to `..._17_40_17`. Together 101 minutes, 93 frames/s, cropped to 3590 × 3592 px.
@@ -230,6 +232,23 @@ All numbers are in [dynamics.md](dynamics.md), and one row per inter-bout period
 | | |
 |---|---|
 | ![](ibp_turn.png) | ![](ibp_turn_vs_duration.png) |
+
+## The longest inter-bout periods
+
+All numbers, including a table of the 20 longest, are in [dynamics.md](dynamics.md). One row per inter-bout period is in [rests.csv](rests.csv). A long rest is an inter-bout period longer than 5 s.
+
+- **Rare but long.** 170 long rests make up 8 % of the 2066 inter-bout periods, but 27 % of the recorded time. The longest lasted 22 s.
+- **The pause length is not random.** Above 1 s, the durations fall off far more slowly than an exponential (KS D = 0.12). A power law with exponent 1.9 fits better. So the longer the fish has rested, the less likely it is to start a bout in the next moment.
+- **More long rests later in the day.** The share of a recording spent in long rests grows with the time of day, from 0 % before 15:40 to 40–60 % after 16:45 (Spearman r = 0.66, p = 0.004). This matches the falling bout rate.
+- **Where.** Long rests happen where the fish spends its time, along the east wall. They are no closer to the wall than the short pauses (median 37 mm against 40 mm).
+- **During the rest.** The fish drifts a median 0.75 mm and its heading changes by 11° (about 1°/s).
+- **After the rest.** The first bout after a long rest turns more than after a short pause (median 31° against 13°, p < 10⁻¹²). It is slightly slower (48 against 51 mm/s). The bout before a long rest looks like any other bout.
+
+![](rest_survival.png)
+
+![](rest_long_where_when.png)
+
+![](rest_next_bout.png)
 
 ## Tail, body shape and eyes
 
