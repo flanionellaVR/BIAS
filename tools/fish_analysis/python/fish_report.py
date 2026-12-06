@@ -36,8 +36,10 @@ MAP_MIN_BOUTS = 5        # cells with fewer bouts are blank in the bout maps
 BLUE, ORANGE, GREEN, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
 SERIES = [BLUE, ORANGE, GREEN, YELLOW, "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
-RAMP = LinearSegmentedColormap.from_list("blue", ["#eaf3fd", "#b6d5f8", "#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"])
-RAMP.set_bad("#f5f5f5")
+# heatmaps: blue (low) to red (high) through light yellow; ColorBrewer RdYlBu, readable with red-green colour blindness
+RAMP = LinearSegmentedColormap.from_list("blue_red", ["#313695", "#4575b4", "#74add1", "#abd9e9", "#e0f3f8", "#ffffbf",
+                                                      "#fee090", "#fdae61", "#f46d43", "#d73027", "#a50026"])
+RAMP.set_bad("#d0d0d0")
 plt.rcParams.update({
     "figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white",
     "axes.edgecolor": INK2, "axes.labelcolor": INK2, "xtick.color": INK2, "ytick.color": INK2,
@@ -141,6 +143,7 @@ def main(doc: Path, prefixes: list[str]):
     main_charts(doc, recs, bouts, frames, charts)
     maps(doc, recs, bouts, frames, charts)
     details(doc, recs, bouts, charts)
+    dynamics(doc, recs, bouts, charts)
     print(f"written {len(recs_all)} recordings ({len(excluded)} excluded), {len(bouts)} bouts, {len(charts)} charts to {doc}")
 
 
@@ -629,6 +632,232 @@ def details(doc, recs, bouts, charts):
         save(fig, doc, f"acf_{r.name}", charts)
     md.append("\n")
     (doc / "details.md").write_text("".join(md), encoding="utf-8")
+
+
+# ----------------------------------------------------------------------------------------
+NORM_PTS = 51            # samples of a time-normalised bout or inter-bout period
+IBP_TURN_DEG = 10.0      # an inter-bout period with a larger net heading change is a turn
+IBP_PAD = 3              # frames left out at both ends of an inter-bout period (the bout's heading window)
+
+
+def _resample(v, n=NORM_PTS):
+    v = np.asarray(v, float)
+    if len(v) < 2 or not np.isfinite(v).all():
+        return None
+    return np.interp(np.linspace(0, 1, n), np.linspace(0, 1, len(v)), v)
+
+
+def _band(ax, x, rows, color, label):
+    a = np.array(rows, float)
+    med = np.nanmedian(a, 0)
+    lo, hi = np.nanpercentile(a, 25, 0), np.nanpercentile(a, 75, 0)
+    ax.fill_between(x, lo, hi, color=color, alpha=0.18, linewidth=0)
+    ax.plot(x, med, color=color, label=label)
+
+
+def dynamics(doc, recs, bouts, charts):
+    """Speed at bout start and end, velocity and acceleration of bouts and inter-bout periods,
+    and turning during the inter-bout periods."""
+    md = ["## Speed at the start and end of a bout\n\n"]
+    b = bouts.copy()
+    # a bout that starts right where the previous one ended was split off a swim episode
+    prev_end = b.groupby("recording")["i_end"].shift()
+    b["split_start"] = (b.i_start - prev_end) <= 1
+    nxt_start = b.groupby("recording")["i_start"].shift(-1)
+    b["split_end"] = (nxt_start - b.i_end) <= 1
+    md.append("Speed of the first and last frame of each bout. A bout from rest starts when the speed crosses 5 mm/s "
+              "and ends when it falls below 2.5 mm/s, so these speeds sit near the thresholds by definition; "
+              "bouts split off a longer swim episode start or end at the speed minimum between two peaks.\n\n"
+              "| | bouts | median (mm/s) | 25th pct | 75th pct | 95th pct |\n|---|---:|---:|---:|---:|---:|\n")
+    for lab, v in (("start, from rest", b.start_speed_mm_s[~b.split_start]), ("start, split", b.start_speed_mm_s[b.split_start]),
+                   ("end, to rest", b.end_speed_mm_s[~b.split_end]), ("end, split", b.end_speed_mm_s[b.split_end])):
+        v = v.dropna()
+        md.append(f"| {lab} | {len(v)} | {fmt(v.median())} | {fmt(v.quantile(.25))} | {fmt(v.quantile(.75))} | {fmt(v.quantile(.95))} |\n")
+    md.append(f"\nPeak speed median {fmt(b.peak_speed_mm_s.median())} mm/s. Split starts: {100 * b.split_start.mean():.1f} % of bouts.\n\n")
+    densities({"start, from rest": b.start_speed_mm_s[~b.split_start], "start, split": b.start_speed_mm_s[b.split_start],
+               "end, to rest": b.end_speed_mm_s[~b.split_end], "end, split": b.end_speed_mm_s[b.split_end]},
+              0, 40, 40, "Speed at the first and last frame of a bout", "speed (mm/s)", doc, "bout_start_end_speed", charts)
+
+    # ---- profiles ----
+    xb = np.linspace(0, 1, NORM_PTS)
+    abs_t = np.arange(-0.2, 1.0001, 0.01)
+    ibp_t = np.arange(0, 3.0001, 0.01)
+    B = dict(v=[], a=[], va=[], aa=[])
+    I = dict(v=[], a=[], va=[], aa=[], dur=[])
+    ibp = []
+    for r in recs:
+        f = r.frames
+        t = f["t"].to_numpy()
+        v = f["speed"].to_numpy()
+        h = f["heading"].to_numpy()
+        acc = np.full(len(v), np.nan)
+        acc[1:-1] = (v[2:] - v[:-2]) / (t[2:] - t[:-2]) / 1000.0  # m/s^2
+        rb = r.bouts
+        if not len(rb):
+            continue
+        for k, q in enumerate(rb.itertuples()):
+            a, e = int(q.i_start), int(q.i_end)
+            rv, ra = _resample(v[a:e + 1]), _resample(acc[a:e + 1])
+            if rv is not None and ra is not None:
+                B["v"].append(rv), B["a"].append(ra)
+            m = (t >= t[a] - 0.2) & (t <= t[a] + 1.0)
+            if np.isfinite(v[m]).all() and m.sum() > 10:
+                B["va"].append(np.interp(abs_t, t[m] - t[a], v[m])), B["aa"].append(np.interp(abs_t, t[m] - t[a], acc[m]))
+            if k + 1 >= len(rb):
+                continue
+            n_ = int(rb.i_start.iloc[k + 1])
+            if n_ - e <= 1:
+                continue  # split, no inter-bout period
+            seg = slice(e, n_ + 1)
+            rv, ra = _resample(v[seg]), _resample(acc[seg])
+            dur = t[n_] - t[e]
+            if rv is not None and ra is not None:
+                I["v"].append(rv), I["a"].append(ra), I["dur"].append(dur)
+            m = (t >= t[e]) & (t <= t[e] + 3.0)
+            if np.isfinite(v[m]).all() and m.sum() > 10:
+                iv = np.interp(ibp_t, t[m] - t[e], v[m])
+                ia = np.interp(ibp_t, t[m] - t[e], acc[m])
+                iv[ibp_t > dur] = np.nan
+                ia[ibp_t > dur] = np.nan
+                I["va"].append(iv), I["aa"].append(ia)
+            # heading during the inter-bout period
+            u, w = e + IBP_PAD, n_ - IBP_PAD
+            if w - u < 3 or not np.isfinite(h[u:w + 1]).all():
+                continue
+            hh = h[u:w + 1] - h[u]
+            dh = hh[-1]
+            row = dict(recording=r.name, dur_s=dur, dh=dh, prev_turn=q.heading_change_deg,
+                       next_turn=rb.heading_change_deg.iloc[k + 1], t_half=np.nan, t_half_s=np.nan)
+            if abs(dh) > IBP_TURN_DEG:
+                j = int(np.argmax(hh * np.sign(dh) >= 0.5 * abs(dh)))
+                row["t_half_s"] = t[u + j] - t[e]
+                row["t_half"] = row["t_half_s"] / dur
+            ibp.append(row)
+    ibp = pd.DataFrame(ibp)
+
+    md.append("## Velocity and acceleration of bouts and inter-bout periods\n\n"
+              "Speed is the smoothed speed of the analysis; acceleration its central difference (m/s²). Lines: median, bands: 25th to 75th percentile. "
+              "Inter-bout period: from the last frame of one bout to the first frame of the next (split bouts have none).\n\n")
+    fig, axs = plt.subplots(2, 2, figsize=(9.6, 5.6), sharex="col")
+    _band(axs[0, 0], xb, B["v"], BLUE, "bout")
+    _band(axs[0, 1], xb, I["v"], ORANGE, "inter-bout period")
+    _band(axs[1, 0], xb, B["a"], BLUE, "bout")
+    _band(axs[1, 1], xb, I["a"], ORANGE, "inter-bout period")
+    axs[0, 0].set(title=f"Bout, time-normalised (n={len(B['v'])})", ylabel="speed (mm/s)")
+    axs[0, 1].set(title=f"Inter-bout period, time-normalised (n={len(I['v'])})")
+    axs[1, 0].set(ylabel="acceleration (m/s²)", xlabel="fraction of the bout")
+    axs[1, 1].set(xlabel="fraction of the inter-bout period")
+    for ax in axs[1]:
+        ax.axhline(0, color=INK2, linewidth=0.6)
+    save(fig, doc, "profile_normalised", charts)
+
+    fig, axs = plt.subplots(2, 2, figsize=(9.6, 5.6), sharex="col")
+    _band(axs[0, 0], abs_t, B["va"], BLUE, "bout")
+    _band(axs[1, 0], abs_t, B["aa"], BLUE, "bout")
+    _band(axs[0, 1], ibp_t, I["va"], ORANGE, "inter-bout")
+    _band(axs[1, 1], ibp_t, I["aa"], ORANGE, "inter-bout")
+    cnt = np.sum(np.isfinite(np.array(I["va"])), 0)
+    axs[0, 0].set(title=f"Aligned at the bout onset (n={len(B['va'])})", ylabel="speed (mm/s)")
+    axs[0, 1].set(title=f"Aligned at the bout end, until the next onset (n={cnt[0]}; {cnt[100]} at 1 s, {cnt[-1]} at 3 s)")
+    axs[1, 0].set(xlabel="time from the bout onset (s)", ylabel="acceleration (m/s²)")
+    axs[1, 1].set(xlabel="time from the bout end (s)")
+    for ax in axs[1]:
+        ax.axhline(0, color=INK2, linewidth=0.6)
+    for ax in axs[:, 0]:
+        ax.axvline(0, color=INK2, linewidth=0.6)
+    save(fig, doc, "profile_time", charts)
+
+    Bv, Ba, Iv, Ia = (np.array(B["v"]), np.array(B["a"]), np.array(I["v"]), np.array(I["a"]))
+    pk = np.nanmedian(Bv, 0)
+    md.append("| | median | at 25 % | at 50 % | at 75 % |\n|---|---:|---:|---:|---:|\n")
+    for lab, arr, unit in (("bout speed (mm/s)", Bv, 1), ("bout acceleration (m/s²)", Ba, 2),
+                           ("inter-bout speed (mm/s)", Iv, 1), ("inter-bout acceleration (m/s²)", Ia, 3)):
+        med = np.nanmedian(arr, 0)
+        md.append(f"| {lab} | {fmt(np.nanmedian(arr), unit)} | {fmt(med[12], unit)} | {fmt(med[25], unit)} | {fmt(med[37], unit)} |\n")
+    md.append(f"\nMedian bout profile peaks at {100 * xb[int(np.argmax(pk))]:.0f} % of the bout. "
+              f"Largest median acceleration {fmt(np.nanmax(np.nanmedian(Ba, 0)), 2)} m/s², largest median deceleration {fmt(np.nanmin(np.nanmedian(Ba, 0)), 2)} m/s². "
+              f"Inter-bout period median {fmt(np.median(I['dur']), 2)} s (25th-75th pct {fmt(np.percentile(I['dur'], 25), 2)}-{fmt(np.percentile(I['dur'], 75), 2)} s).\n\n")
+
+    # example trace
+    r = max(recs, key=lambda r: len(r.bouts))
+    f = r.frames
+    t0 = float(r.bouts.t_start_s.iloc[len(r.bouts) // 2]) - 1.0
+    m = (f.t >= t0) & (f.t <= t0 + 10)
+    tt, vv = f.t[m].to_numpy() - t0, f.speed[m].to_numpy()
+    aa = np.gradient(vv, tt) / 1000.0
+    fig, axs = plt.subplots(2, 1, figsize=(9.6, 4.4), sharex=True)
+    rb = r.bouts[(r.bouts.t_end_s >= t0) & (r.bouts.t_start_s <= t0 + 10)]
+    for ax in axs:
+        for q in rb.itertuples():
+            ax.axvspan(q.t_start_s - t0, q.t_end_s - t0, color=BLUE, alpha=0.10, linewidth=0)
+            ax.axvline(q.t_start_s - t0, color=BLUE, linewidth=0.6, alpha=0.6)
+    axs[0].plot(tt, vv, color=INK)
+    axs[1].plot(tt, aa, color=INK)
+    axs[1].axhline(0, color=INK2, linewidth=0.6)
+    axs[0].set(title=f"Speed and acceleration, 10 s of {r.clock} (shaded: bouts, lines: onsets)", ylabel="speed (mm/s)")
+    axs[1].set(xlabel="time (s)", ylabel="acceleration (m/s²)")
+    save(fig, doc, "example_speed_acceleration", charts)
+
+    # ---- turning during the inter-bout period ----
+    md.append("## Turning during the inter-bout period\n\n")
+    if len(ibp):
+        turned = ibp.dh.abs() > IBP_TURN_DEG
+        md.append(f"Net heading change from {IBP_PAD} frames after the end of a bout to {IBP_PAD} frames before the next onset "
+                  f"(the frames the bout's own heading change already counts are left out); {len(ibp)} inter-bout periods. "
+                  f"A change above {IBP_TURN_DEG:g} deg is a turn. When: the time the heading first reaches half its net change.\n\n")
+        md.append("| net heading change, abs | share of inter-bout periods |\n|---|---:|\n")
+        ad = ibp.dh.abs()
+        for lab, sel in (("below 2 deg", ad < 2), ("2-5 deg", (ad >= 2) & (ad < 5)), ("5-10 deg", (ad >= 5) & (ad <= 10)),
+                         ("10-30 deg", (ad > 10) & (ad <= 30)), ("above 30 deg", ad > 30)):
+            md.append(f"| {lab} | {100 * sel.mean():.1f} % |\n")
+        tu = ibp[turned]
+        md.append(f"\nTurned: **{100 * turned.mean():.1f} %** (left {100 * (tu.dh > 0).mean():.0f} % of those), median {fmt(tu.dh.abs().median())} deg "
+                  f"(all periods: median abs {fmt(ad.median())} deg).\n\n")
+        md.append("| inter-bout period | periods | turned (%) | abs change median (deg) | half change reached, median (s after bout end) | ... (fraction of the period) |\n|---|---:|---:|---:|---:|---:|\n")
+        bins = [(0, 0.25), (0.25, 0.5), (0.5, 1), (1, 2), (2, 5), (5, np.inf)]
+        for lo, hi in bins:
+            s = ibp[(ibp.dur_s >= lo) & (ibp.dur_s < hi)]
+            st = s[s.dh.abs() > IBP_TURN_DEG]
+            lab = f"{lo:g}-{hi:g} s" if np.isfinite(hi) else f">{lo:g} s"
+            md.append(f"| {lab} | {len(s)} | {fmt(100 * (s.dh.abs() > IBP_TURN_DEG).mean())} | {fmt(s.dh.abs().median())} | "
+                      f"{fmt(st.t_half_s.median(), 2)} | {fmt(st.t_half.median(), 2)} |\n")
+        pt = tu[tu.prev_turn.abs() > fa.TURN_MIN_DEG]
+        nt = tu[tu.next_turn.abs() > fa.TURN_MIN_DEG]
+        md.append(f"\nOf the inter-bout turns after a turning bout, {100 * (np.sign(pt.dh) == np.sign(pt.prev_turn)).mean():.0f} % continue in the direction of that bout (n={len(pt)}); "
+                  f"of those before a turning bout, {100 * (np.sign(nt.dh) == np.sign(nt.next_turn)).mean():.0f} % go the way the next bout turns (n={len(nt)}). "
+                  f"Spearman r between the inter-bout heading change and the previous bout's heading change: {stats.spearmanr(ibp.dh, ibp.prev_turn, nan_policy='omit')[0]:.2f}.\n\n")
+        md.append("Caveat: the heading at rest comes from the fitted ellipse and jitters by a few degrees; changes of a few degrees are within that noise.\n\n")
+
+        fig, axs = plt.subplots(1, 3, figsize=(11.4, 3.3))
+        ax = axs[0]
+        e = np.linspace(-60, 60, 61)
+        c, _ = np.histogram(ibp.dh.clip(-60, 60), e)
+        ax.bar(0.5 * (e[1:] + e[:-1]), 100 * c / len(ibp), width=1.8, color=BLUE)
+        ax.axvspan(-IBP_TURN_DEG, IBP_TURN_DEG, color=GRID, alpha=0.6, linewidth=0)
+        ax.set(title="Net heading change in the inter-bout period", xlabel="deg (positive: left; clipped at ±60)", ylabel="% of periods")
+        ax = axs[1]
+        e = np.linspace(0, 1, 21)
+        c, _ = np.histogram(tu.t_half.dropna().clip(0, 1), e)
+        ax.bar(0.5 * (e[1:] + e[:-1]), 100 * c / max(len(tu), 1), width=0.045, color=BLUE)
+        ax.set(title=f"When the turn happens (n={len(tu)})", xlabel="fraction of the inter-bout period at half the change", ylabel="% of turns")
+        ax = axs[2]
+        e = np.linspace(0, 3, 31)
+        c, _ = np.histogram(tu.t_half_s.dropna().clip(0, 3), e)
+        ax.bar(0.5 * (e[1:] + e[:-1]), 100 * c / max(len(tu), 1), width=0.09, color=BLUE)
+        ax.set(title="... in seconds", xlabel="time after the bout end (s, clipped at 3)", ylabel="% of turns")
+        for ax in axs:
+            ax.grid(axis="x", visible=False)
+        save(fig, doc, "ibp_turn", charts)
+
+        fig, ax = plt.subplots(figsize=(5.6, 3.6))
+        dd = ibp.dur_s.clip(0.05, 30)
+        ax.scatter(dd, ibp.dh.clip(-90, 90), s=3, color=BLUE, alpha=0.35, linewidths=0, rasterized=True)
+        ax.set_xscale("log")
+        ax.axhspan(-IBP_TURN_DEG, IBP_TURN_DEG, color=GRID, alpha=0.6, linewidth=0)
+        ax.set(title="Inter-bout heading change against period length", xlabel="inter-bout period (s, log)", ylabel="net heading change (deg, clipped ±90)")
+        save(fig, doc, "ibp_turn_vs_duration", charts)
+        ibp.to_csv(doc / "inter_bout.csv", index=False, float_format="%.3f")
+    (doc / "dynamics.md").write_text("".join(md), encoding="utf-8")
 
 
 if __name__ == "__main__":

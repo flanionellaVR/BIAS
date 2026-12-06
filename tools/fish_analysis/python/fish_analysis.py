@@ -247,6 +247,7 @@ def analyse(rec: Recording) -> None:
             active_hz=0.5 * ca / d_act if np.isfinite(med) and d_act > 0.02 and na > 2 else np.nan,
             passive_hz=0.5 * cp / d_pas if np.isfinite(med) and d_pas > 0.02 and np_ > 2 else np.nan,
             tail_end_ms=(t[a + bent[-1]] - t[a]) * 1000 if len(bent) else np.nan,
+            start_speed_mm_s=sp[a], end_speed_mm_s=sp[e], i_start=a, i_peak=pk, i_end=e,
         ))
         prev_start = t[a]
     bouts = pd.DataFrame(rows)

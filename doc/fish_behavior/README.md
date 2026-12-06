@@ -53,6 +53,7 @@
 ## Maps of the tank
 
 - **Cells:** 15 mm; north is up.
+- **Colours:** blue is low and red is high, through light yellow (ColorBrewer RdYlBu, which stays readable with red-green colour blindness).
 - **Pooling:** all 17 recordings are combined. Grey cells were never visited, or had too little data.
 - **Speed maps:** cells need at least 1 s of tracking (or of swimming). Bout maps place each bout in the cell where it started, and need at least 5 bouts per cell.
 
@@ -190,6 +191,46 @@ A turn is a bout that changes the heading by more than 10°. The sign of the hea
 | ![](acf_15_36_29.png) | ![](acf_16_27_55.png) |
 | ![](acf_17_15_47.png) | |
 
+## Bout and inter-bout dynamics
+
+All numbers are in [dynamics.md](dynamics.md), and one row per inter-bout period is in [inter_bout.csv](inter_bout.csv). Acceleration is the central difference of the smoothed speed. In the profile charts, lines are medians and bands span the 25th to 75th percentile.
+
+**Speed at the start and end of a bout.** 65 % of bouts start straight out of the previous bout, without a full stop in between.
+- Bouts that start from rest begin at a median 3.9 mm/s and end at 2.9 mm/s. These values sit near the 5 and 2.5 mm/s thresholds by definition.
+- Bouts that follow another bout without a stop begin at a median 10.6 mm/s and end at 9.0 mm/s, against a median peak of 58 mm/s.
+
+![](bout_start_end_speed.png)
+
+**Velocity and acceleration.**
+- The median bout peaks at 24 % of its duration, and about 120 ms after the onset.
+- Acceleration peaks at 0.57 m/s² about 35 ms after the onset. The steepest slowing, −0.2 m/s², comes at about 200 ms.
+- After a bout, the fish keeps gliding at 1–3 mm/s for about 0.3 s. It then settles near 0.5 mm/s, which is mostly tracking jitter.
+- Inter-bout periods last a median 0.30 s (25th–75th percentile 0.12–1.18 s).
+
+![](profile_time.png)
+
+![](profile_normalised.png)
+
+![](example_speed_acceleration.png)
+
+**Turning during the inter-bout period.** This is the net heading change from 3 frames after a bout to 3 frames before the next one. Those frames already count towards the bouts' own heading change. 1605 periods were long enough to measure.
+- 18 % of inter-bout periods contain a turn above 10° (median 15.5°; 52 % left). Half of all periods change the heading by less than 2°.
+- The turn share grows with the length of the period:
+
+  | period length | share with a turn |
+  |---|---:|
+  | below 0.5 s | almost none |
+  | 0.5–1 s | 18 % |
+  | 1–5 s | 36 % |
+  | above 5 s | 55 % |
+- The heading reaches half of its net change at a median 0.3–0.5 of the period, so mostly in the first half. In seconds, the peak is about 0.5 s after the end of the bout.
+- 61 % of these turns continue the direction of the bout before them; that bout and the turn are weakly correlated (Spearman r = 0.10). Only 52 % turn the way the next bout turns, which is no better than chance.
+- **Caveat:** at rest, the heading comes from the fitted ellipse and jitters by a few degrees. Slow drift over long rests may be partly noise, so the 10° threshold is deliberately well above the jitter.
+
+| | |
+|---|---|
+| ![](ibp_turn.png) | ![](ibp_turn_vs_duration.png) |
+
 ## Tail, body shape and eyes
 
 | | |
@@ -201,6 +242,7 @@ A turn is a bout that changes the heading by more than 10°. The sign of the hea
 
 - [report_tables.md](report_tables.md): per recording, covering tracking, speed, bouts, turns and saccades, tail and body shape, eyes, rest, and place in the tank.
 - [details.md](details.md): all numbers of the turn, wall, phase and time analyses.
+- [dynamics.md](dynamics.md): bout start and end speed, velocity and acceleration profiles, turning between bouts; [inter_bout.csv](inter_bout.csv): one row per inter-bout period.
 - [recordings.csv](recordings.csv): one row per recording, with all metrics.
 - [bouts.csv](bouts.csv): one row per bout.
 - The per-frame tracks are on the lab PC in `D:\flanionellaVR\fish_analysis_out`, not in the repository (50–300 MB per recording).

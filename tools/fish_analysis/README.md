@@ -58,7 +58,7 @@ Positions in the table are given twice: the tracker's position (the midpoint of 
 
 ## How the behaviour analysis works
 
-All settings are constants at the top of `python/fish_analysis.py` (bouts, turns, saccades) and `python/fish_report.py` (runs of turns, maps, time bins). Further analyses, all written by `fish_report.py`: runs of turns in the same direction against a shuffled control, left and right turn angles, effects of the wall distance (including turning away from the wall), the active (onset to speed peak) and passive (peak to end) phase of each bout, change over time, and autocorrelation in the long recordings.
+All settings are constants at the top of `python/fish_analysis.py` (bouts, turns, saccades) and `python/fish_report.py` (runs of turns, maps, time bins). Further analyses, all written by `fish_report.py`: runs of turns in the same direction against a shuffled control, left and right turn angles, effects of the wall distance (including turning away from the wall), the active (onset to speed peak) and passive (peak to end) phase of each bout, change over time, and autocorrelation in the long recordings. `dynamics.md` covers the speed at the first and last frame of each bout, the velocity and acceleration profiles of bouts and inter-bout periods (time-normalised and in seconds), and the net heading change during each inter-bout period: its size, and when half of it is reached.
 
 - **Gaps** of up to 5 frames are interpolated. Steps faster than 600 mm/s are tracking jumps and start a new segment.
 - **Smoothing.** The position and the heading are smoothed with a centred moving mean over 5 frames (54 ms at 93 frames/s). Speed and angular velocity are central differences of the smoothed values.
