@@ -102,6 +102,11 @@ struct Body
     double lengthPx = 0, tailAngle = 0, curvTotal = 0, curvSigned = 0, curvMax = 0, tailLateralPx = 0;
     int nSeg = 0;
     std::vector<cv::Point2d> midline; // in the aligned crop
+    // intensity-weighted centre of the body (weights: difference to the background) from the centre of the
+    // ellipse: along the heading (positive towards the head) and across (positive to the fish's left), in px
+    double wcAlong = NAN, wcAcross = NAN;
+    static const int NSEG_OUT = 15;
+    double segAngle[NSEG_OUT] = {}; // direction of each of 15 equal midline segments (head tip to tail tip) against the heading, deg, positive counter-clockwise
     bool eyes = false;
     double eyeAngleL = 0, eyeAngleR = 0, eyeDistPx = 0, eyeAreaMean = 0;
 };
@@ -137,6 +142,15 @@ static Body measureBody(const cv::Mat& diff, const cv::Mat& thr, cv::Point2d cen
         if (cnt >= 1 && sw > 0) { vs[u] = sv / sw; uMin = std::min(uMin, u); uMax = std::max(uMax, u); }
     }
     if (uMax - uMin < 10) return r;
+    {
+        double sw = 0, su = 0, sv = 0;
+        for (int v = 0; v < diff.rows; v++) for (int u = 0; u < diff.cols; u++) {
+            if (!body.at<uchar>(v, u)) continue;
+            double w = diff.at<uchar>(v, u);
+            sw += w; su += w * u; sv += w * v;
+        }
+        if (sw > 0) { r.wcAlong = su / sw - centre.x; r.wcAcross = -(sv / sw - centre.y); }
+    }
     // fill gaps, smooth over 5 columns
     std::vector<cv::Point2d> pts;
     double last = NAN;
@@ -170,6 +184,25 @@ static Body measureBody(const cv::Mat& diff, const cv::Mat& thr, cv::Point2d cen
     for (int k = 1; k < N; k++) { // unwrap
         while (phi[k] - phi[k - 1] > PI) phi[k] -= 2 * PI;
         while (phi[k] - phi[k - 1] < -PI) phi[k] += 2 * PI;
+    }
+    {   // the same midline in NSEG_OUT equal segments, for the tail kinematics (the columns above stay at 10 segments)
+        const int M = Body::NSEG_OUT;
+        std::vector<cv::Point2d> rm;
+        size_t jm = 0;
+        for (int k = 0; k <= M; k++) {
+            double s = len * k / M;
+            while (jm + 1 < arc.size() && arc[jm + 1] < s) jm++;
+            double f = (jm + 1 < arc.size() && arc[jm + 1] > arc[jm]) ? (s - arc[jm]) / (arc[jm + 1] - arc[jm]) : 0.0;
+            cv::Point2d a = pts[jm], b = jm + 1 < pts.size() ? pts[jm + 1] : pts[jm];
+            rm.push_back(a + f * (b - a));
+        }
+        std::vector<double> pm;
+        for (int k = 0; k < M; k++) { cv::Point2d d = rm[k] - rm[k + 1]; pm.push_back(std::atan2(-d.y, d.x)); }
+        for (int k = 1; k < M; k++) {
+            while (pm[k] - pm[k - 1] > PI) pm[k] -= 2 * PI;
+            while (pm[k] - pm[k - 1] < -PI) pm[k] += 2 * PI;
+        }
+        for (int k = 0; k < M; k++) r.segAngle[k] = pm[k] * 180.0 / PI;
     }
     double head = (phi[0] + phi[1] + phi[2]) / 3.0;
     double tail = (phi[N - 1] + phi[N - 2]) / 2.0;
@@ -294,7 +327,8 @@ int main(int argc, char** argv)
     FILE* csv = fopen((out + "_frames.csv").c_str(), "w");
     fprintf(csv, "frame,t,found,x_px,y_px,cx_px,cy_px,x_mm,y_mm,heading_deg,a_px,b_px,area_px,likelihood,lfish,lmask,eyes_seen,"
             "body_ok,body_len_px,tail_angle_deg,curv_total_deg,curv_signed_deg,curv_max_per_px,tail_lateral_px,"
-            "eyes_ok,eye_left_deg,eye_right_deg,eye_dist_px,eye_area_px,ms\n");
+            "eyes_ok,eye_left_deg,eye_right_deg,eye_dist_px,eye_area_px,ms,wc_along_px,wc_across_px,"
+            "seg0_deg,seg1_deg,seg2_deg,seg3_deg,seg4_deg,seg5_deg,seg6_deg,seg7_deg,seg8_deg,seg9_deg,seg10_deg,seg11_deg,seg12_deg,seg13_deg,seg14_deg\n");
     std::vector<cv::Mat> qc;
     double nextQc = 5.0;
     size_t nFound = 0;
@@ -338,9 +372,15 @@ int main(int argc, char** argv)
         else
             fprintf(csv, "0,,,,,,,");
         if (body.eyes)
-            fprintf(csv, "1,%.2f,%.2f,%.2f,%.1f,%.3f\n", body.eyeAngleL, body.eyeAngleR, body.eyeDistPx, body.eyeAreaMean, ms);
+            fprintf(csv, "1,%.2f,%.2f,%.2f,%.1f,%.3f", body.eyeAngleL, body.eyeAngleR, body.eyeDistPx, body.eyeAreaMean, ms);
         else
-            fprintf(csv, "0,,,,,%.3f\n", ms);
+            fprintf(csv, "0,,,,,%.3f", ms);
+        if (body.ok) {
+            fprintf(csv, ",%.3f,%.3f", body.wcAlong, body.wcAcross);
+            for (int k = 0; k < Body::NSEG_OUT; k++) fprintf(csv, ",%.2f", body.segAngle[k]);
+        } else
+            fprintf(csv, ",,,,,,,,,,,,,,,,,");
+        fprintf(csv, "\n");
         if (t >= nextQc && qc.size() < 80) {
             nextQc += 10.0;
             cv::Mat tile(120, 165, CV_8UC3, cv::Scalar(255, 255, 255));

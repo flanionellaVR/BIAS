@@ -1,0 +1,16 @@
+[workspace]
+channels = ['conda-forge']
+name = "fish-megabouts"
+platforms = ['win-64']
+version = "0.1.0"
+
+[dependencies]
+python = "3.11.*"
+numpy = "1.26.*"
+pandas = "*"
+scipy = "*"
+matplotlib = "*"
+pip = "*"
+
+[pypi-dependencies]
+megabouts = "*"

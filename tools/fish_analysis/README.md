@@ -8,6 +8,10 @@ Tracking is done by `fish_measure` (C++, because it runs the plugin's tracker co
 |---|---|
 | `python/fish_analysis.py` | Loads one recording's `_frames.csv` and `_info.txt` and computes kinematics, swim bouts (with active and passive phase) and all per-recording metrics. |
 | `python/fish_report.py` | Runs `fish_analysis` on all recordings. Writes the tables (`report_tables.md`, `details.md`), the data (`recordings.csv`, `bouts.csv`), the charts and the tank maps (occupancy, speed, distance, peak speed, turn and bout rate per area). |
+| `python/fish_size.py` | Fish length and width (midline, ellipse), their change over time, and tracking quality against speed (motion blur). Writes `fish_size.md`, `.csv`, charts. |
+| `python/fish_heading.py` | Compares heading cues (current heading, eye vector, weighted centroid) with the swimming direction and counts 180° flips. Needs the frames tables with the `wc_*` columns. |
+| `megabouts/run_megabouts.py` | Runs Megabouts (own pixi environment, numpy 1.26) and the SchulzeLab rule on the frames tables and compares the bouts with the speed-based ones. |
+| `megabouts/ls_rule.py` | The hysteresis bout rule of SchulzeLab, copied unchanged from her notebook. |
 | `python/pixi.toml` | Python environment: `pixi run report <doc_dir> <prefix>...`. |
 | `fish_measure.cpp` | Tracks the fish in one `.ufmf` with the Fish Track code (`src/plugin/fishtrack/fish_tracker.cpp`) and the plugin settings of a BIAS configuration file. Per frame it also measures the midline of the body and the two eyes. Writes `<prefix>_frames.csv`, `<prefix>_info.txt`, `<prefix>_background.png`, `<prefix>_qc.jpg`. |
 | `fish_behavior.cpp` | Reads the tables of one or more recordings and writes the metrics (`report_tables.md`, `recordings.csv`, `bouts.csv`) and charts (`.png`). |
@@ -15,6 +19,8 @@ Tracking is done by `fish_measure` (C++, because it runs the plugin's tracker co
 | `run_all.ps1` | Runs `fish_measure` over all recordings of a folder in a time range, several at a time. |
 | `ufmf_reader.hpp` | Reads BIAS `.ufmf` files (variable box size). |
 | `plot.hpp` | Small static charts drawn with OpenCV. |
+
+The frames table also has `wc_along_px`, `wc_across_px` (intensity-weighted centre of the body from the ellipse centre, along and across the heading) and `seg0_deg` to `seg14_deg` (direction of each of 15 equal midline segments from the head tip to the tail tip against the heading, positive counter-clockwise). The older midline columns still use 10 segments.
 
 ## Build
 
