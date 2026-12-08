@@ -104,6 +104,17 @@ for r in recs:
         results[key][pre] = dict(iv=segs_to_time(rb[:, 0], rb[:, 1], r["t"]) if len(rb) else np.zeros((0, 2)), n=len(rb))
     print(pre, {k: (v[pre]["n"] if v[pre] else None) for k, v in results.items()}, "ours", int((ours_all.recording == pre).sum()))
 
+# every detected interval of every method, for the follow-up analyses (megabouts_intervals.csv)
+iv_rows = []
+for method, per_rec in results.items():
+    for pre, res in per_rec.items():
+        if res is None:
+            continue
+        for k, (a, b) in enumerate(res["iv"]):
+            iv_rows.append(dict(method=method, recording=pre, t_start_s=a, t_end_s=b,
+                                sign=int(res["sign"][k]) if "sign" in res else 0))
+pd.DataFrame(iv_rows).to_csv(doc_dir / "megabouts_intervals.csv", index=False, float_format="%.4f")
+
 # ---- comparison with the speed-based bouts ----
 rows, onset_d, offset_d, dur_pairs = [], {k: [] for k in results}, {k: [] for k in results}, {k: [] for k in results}
 sign_rows = []

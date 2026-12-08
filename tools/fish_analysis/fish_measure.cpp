@@ -206,7 +206,7 @@ static Body measureBody(const cv::Mat& diff, const cv::Mat& thr, cv::Point2d cen
     }
     double head = (phi[0] + phi[1] + phi[2]) / 3.0;
     double tail = (phi[N - 1] + phi[N - 2]) / 2.0;
-    r.tailAngle = (head - tail) * 180.0 / PI; // positive: tail swings to the right, bend to the left
+    r.tailAngle = (head - tail) * 180.0 / PI; // positive: the tail tip lies on the fish's left (same sign as tail_lateral_px and as a left, counter-clockwise turn)
     r.curvSigned = (phi[0] - phi[N - 1]) * 180.0 / PI;
     double seg = len / N;
     for (int k = 1; k < N; k++) {

@@ -12,6 +12,8 @@ Tracking is done by `fish_measure` (C++, because it runs the plugin's tracker co
 | `python/fish_heading.py` | Compares heading cues (current heading, eye vector, weighted centroid) with the swimming direction and counts 180° flips. Needs the frames tables with the `wc_*` columns. |
 | `megabouts/run_megabouts.py` | Runs Megabouts (own pixi environment, numpy 1.26) and the SchulzeLab rule on the frames tables and compares the bouts with the speed-based ones. |
 | `megabouts/ls_rule.py` | The hysteresis bout rule of SchulzeLab, copied unchanged from her notebook. |
+| `python/bout_classes.py` | Movement classes per bout (heading change, displacement, peak speed), tail features over 1/6 s, prediction of the class from the tail, UMAP/t-SNE and fan plots. |
+| `python/tail_bursts.py` | Tail bursts (Megabouts, rule) inside the speed-based bouts. Needs `doc/fish_behavior/megabouts_intervals.csv` from `run_megabouts.py`. |
 | `python/pixi.toml` | Python environment: `pixi run report <doc_dir> <prefix>...`. |
 | `fish_measure.cpp` | Tracks the fish in one `.ufmf` with the Fish Track code (`src/plugin/fishtrack/fish_tracker.cpp`) and the plugin settings of a BIAS configuration file. Per frame it also measures the midline of the body and the two eyes. Writes `<prefix>_frames.csv`, `<prefix>_info.txt`, `<prefix>_background.png`, `<prefix>_qc.jpg`. |
 | `fish_behavior.cpp` | Reads the tables of one or more recordings and writes the metrics (`report_tables.md`, `recordings.csv`, `bouts.csv`) and charts (`.png`). |
