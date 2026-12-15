@@ -169,15 +169,25 @@ Each returned ellipse is a JSON object with these keys:
 | `frame` | count | Frame number from the image grabber, counted from 0 at every capture start. |
 | `timestamp` | ms | Wall clock (ms since the Unix epoch) at the moment the JSON was built; for an HTTP reply that is the time of the request. Not the capture time. |
 | `capture_time` | s | Capture time of the tracked frame in seconds since the capture started, from the camera's image timestamp (for video input: frame index times frame interval), with 6 decimals. Restarts near 0 at every capture start. `0.000000` for `get-arena-params`, which involves no frame. Added in 0.80.1. |
-| `x`, `y` | px | Ellipse center in image coordinates. |
+| `x`, `y` | px | Ellipse center in image coordinates (see [Coordinate frame](#coordinate-frame)). |
 | `a`, `b` | px | Semi-major and semi-minor axis (twice the standard deviation of the foreground pixels along each axis). |
-| `theta` | rad | Body orientation, pointing to the end assigned to the head. |
-| `wing_anglel`, `wing_angler` | rad | Left and right wing angle, relative to the rear body axis (`theta` + pi). |
+| `theta` | rad | Body orientation, pointing to the end assigned to the head, measured from +x toward +y (see [Coordinate frame](#coordinate-frame)). |
+| `wing_anglel`, `wing_angler` | rad | The two wing angles, relative to the rear body axis (`theta` + pi): `wing_anglel` is the smaller (usually negative) one, `wing_angler` the larger (see [Coordinate frame](#coordinate-frame)). |
 | `wing_trough_angle` | rad | Angle of the trough between the two wings, relative to the rear body axis. |
 | `nwings` | count | Number of wings detected: 0, 1 or 2. |
 | `wing_areal`, `wing_arear` | px | Pixel area of the left and right wing. |
 
 The wing fields are 0 when wing tracking is off. `get-arena-params` returns the circular ROI in the same format (`x`, `y` = center, `a` = `b` = radius, `theta` = 0; all 0 when the ROI type is `NONE`). The same keys appear in every entry of the FlyTrack track log (the `"track"` array of the output trajectory file).
+
+#### Coordinate frame
+
+All values are in the pixel frame of the image that the camera delivers to BIAS, which is also the image BIAS logs.
+
+- **Position.** `x`, `y` are pixel coordinates with the origin at the top left pixel of the image (its center is `0, 0`), +x to the right (column index) and +y down (row index). They are subpixel values, the mean of the foreground pixel positions. The FlyTrack ROI is only a mask on this image, so `x`, `y` always refer to the full image and not to the ROI; the ROI center and radius (settings and `get-arena-params`) are in the same frame.
+- **Orientation.** `theta` is the direction from the ellipse center to the head, measured from +x toward +y: the head is at (`x` + `a` cos `theta`, `y` + `a` sin `theta`). The range is -pi to pi. `theta` = 0 points right, `theta` = pi/2 points down in the image. Because +y points down, a positive angle turns clockwise when you look at the image on screen (the opposite of the usual mathematical convention with +y up).
+- **Head end.** The ellipse fit only gives the body axis, which is ambiguous by pi. FlyTrack picks the end that agrees best with the direction of movement, with the wings being at the rear (when wing tracking is on), and with the orientation of the preceding frames. Until the fly has moved or shown its wings clearly for the first time after tracking starts, `theta` can therefore be off by pi.
+- **Wings.** `wing_anglel`, `wing_angler` and `wing_trough_angle` are measured from the rear body axis (`theta` + pi) with the same sense as `theta`, so a wing points along `theta` + pi + wing angle in the image. They do not depend on where the fly is or how it is oriented. `wing_anglel` is the smaller of the two angles (zero or negative when two wings are found), `wing_angler` the larger (zero or positive), both within ± **Max Wing Px Angle**. For a fly pointing right in the image, a positive wing angle is a wing toward the top of the image. This is the fly's anatomical right wing only if the camera looks at the fly from below (or the image is mirrored); with a camera looking down on the fly, `wing_angler` is the anatomical left wing.
+- **Display settings.** The **Display** menu options (rotation, flip vertical, flip horizontal) only change how the image is drawn in the BIAS window. Tracking runs on the unrotated, unflipped image, and the reported values do not change. With a rotated or flipped display, the picture on screen no longer matches the description above (for example, a flip reverses the apparent turning direction of `theta`).
 
 ### Polling faster than the frame rate (keep-alive)
 
