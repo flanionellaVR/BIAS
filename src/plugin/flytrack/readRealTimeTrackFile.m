@@ -7,5 +7,5 @@ tdin = jsondecode(str);
 tdout = struct;
 fns = fieldnames(tdin.track);
 for i = 1:numel(fns),
-  tdout.(fns{i}) = [td.track.(fns{i})];
+  tdout.(fns{i}) = [tdin.track.(fns{i})];
 end
