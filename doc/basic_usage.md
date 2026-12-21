@@ -43,6 +43,10 @@ After image capture is started a live preview image will be shown on the **Previ
 > Duration of the current capture session is shown in the lower right corner.
 > The text in the Start button will change to Stop and this button can now be used to stop image capture.
 
+### Processor use (Windows)
+
+On Windows, BIAS runs the image grabber of each camera on its own processor. It takes the highest numbered processors that the process may use: the first camera gets the highest one, the second camera the next one, and so on. Processor 0 is left to the other threads, because it serves most interrupts on Windows. All other BIAS threads run on the remaining processors. If there are more cameras than processors, the extra cameras share the last assigned processor. BIAS considers up to 64 processors (one Windows processor group).
+
 ## Camera Settings
 
 The camera settings can be adjusted from the Camera menu located near the top of the GUI window.

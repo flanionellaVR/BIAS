@@ -46,12 +46,19 @@ namespace bias
         DWORD_PTR allGrabberProcMask = 0;
         unsigned int cameraCnt = 0;
 
-        for (unsigned int i=0; i<sizeof(DWORD_PTR); i++)
+        // One processor per camera for the image grabbers, taken from the highest numbered
+        // processors: processor 0 serves most interrupts on Windows. The mask has
+        // 8*sizeof(DWORD_PTR) bits (64 on 64-bit Windows), and the shift must be done in
+        // DWORD_PTR, because 1<<i in int is undefined for i >= 32.
+        const unsigned int numBits = 8*sizeof(DWORD_PTR);
+        for (unsigned int k=0; k<numBits; k++)
         {
-            if ( ((1<<i) & availProcMask) != 0)
+            unsigned int i = numBits - 1 - k;
+            DWORD_PTR bit = DWORD_PTR(1) << i;
+            if ( (bit & availProcMask) != 0)
             {
-                cameraNumToProcMask[cameraCnt] =  DWORD_PTR(1<<i);
-                allGrabberProcMask |= DWORD_PTR(1 << i);
+                cameraNumToProcMask[cameraCnt] = bit;
+                allGrabberProcMask |= bit;
                 cameraCnt++;
                 if (cameraCnt>=numberOfCameras_)
                 {
