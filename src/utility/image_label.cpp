@@ -167,6 +167,8 @@ namespace bias
         Qt::MouseButton button = event -> button();
         if (button == Qt::LeftButton)
         {
+            leftDown_ = true;
+            hoverPos_ = event -> pos();
             int ok;
             QPoint posInLabel = event -> pos();
             QPoint posUnscaled =  convertToUnscaledCoord(posInLabel, ok);
@@ -175,6 +177,7 @@ namespace bias
                 boxInProgress_ = true;
                 boxBegin_ = posUnscaled;
             }
+            emit hoverChanged(); // a user of the mouse position also wants the button
         }
     }
 
@@ -184,6 +187,7 @@ namespace bias
         Qt::MouseButton button = event -> button();
         if (button == Qt::LeftButton)
         {
+            leftDown_ = false;
             if (boxInProgress_)
             {
                 int ok;
@@ -197,6 +201,7 @@ namespace bias
                 }
             }
             boxInProgress_ = false;
+            emit hoverChanged();
         }
     }
 

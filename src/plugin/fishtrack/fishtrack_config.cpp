@@ -14,6 +14,10 @@ namespace bias
         previewMaxSize = 1024;
         cropCamera = true;
         bgVideoInterval = 30.0;
+        simLibraryPath = QString("");
+        simSeed = 0;
+        simMmPerPixel = 0.1356;
+        simFps = 60.0;
     }
 
     int FishTrackConfig::originPointsNeeded(FishRoiType roiType)
@@ -121,6 +125,10 @@ namespace bias
         configMap.insert("showForeground", showForeground);
         configMap.insert("previewMaxSize", previewMaxSize);
         configMap.insert("cropCamera", cropCamera);
+        configMap.insert("simLibraryPath", simLibraryPath);
+        configMap.insert("simSeed", simSeed);
+        configMap.insert("simMmPerPixel", simMmPerPixel);
+        configMap.insert("simFps", simFps);
         return configMap;
     }
 
@@ -187,6 +195,10 @@ namespace bias
         readDouble("roiHeight", track.roiHeight);
         readDouble("bgFadeTime", track.bgFadeTime);
         readDouble("bgVideoInterval", bgVideoInterval);
+        readString("simLibraryPath", simLibraryPath);
+        readInt("simSeed", simSeed, 0);
+        readDouble("simMmPerPixel", simMmPerPixel);
+        readDouble("simFps", simFps);
         readBool("headFromShape", track.headFromShape);
         readInt("maxCandidates", track.maxCandidates, 1);
         readDouble("speedScale", track.speedScale);

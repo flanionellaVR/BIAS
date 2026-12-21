@@ -30,6 +30,16 @@ namespace bias
             // While the background follows the scene (track.bgFadeTime), it is added to a
             // video file next to the background image every this many seconds. 0: no video.
             double bgVideoInterval;
+            // The simulated fish of the modes "Mouse follow" and "Simulate" (the mode itself is
+            // chosen in the plugin panel and never saved): the sprite library written by
+            // tools/fish_sprites, the seed of the random numbers (0: a new one every time), the
+            // size of a pixel of the camera image (the walls are the tank rectangle of the
+            // tracking parameters), and the frame rate of the synthetic frames made while no
+            // camera is capturing.
+            QString simLibraryPath;
+            int simSeed;
+            double simMmPerPixel;
+            double simFps;
             // Points clicked on the background image (its pixels) that define the origin
             // (0,0) of the coordinates in the track file and in the preview: with a
             // rectangle ROI 4 points, the origin is their mean; with a circle ROI 3 points

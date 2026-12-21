@@ -9,7 +9,10 @@ This guide is for people who change the Fish Track plugin. For how to use it, se
 | `src/plugin/fishtrack/fish_tracker.hpp/.cpp` | The algorithm: `FishTracker`, `FishTrackParams`, `FishEllipse`, `medianOfImages`, `autoFitRoi`. Depends on OpenCV only, no Qt. |
 | `src/plugin/fishtrack/fishtrack_config.hpp/.cpp` | `FishTrackConfig`: the plugin settings, JSON keys (`toMap`, `fromMap`), origin from the origin points. |
 | `src/plugin/fishtrack/fishtrack_plugin.hpp/.cpp` | `FishTrackPlugin` (a `BiasPlugin`): frame handling, settings dialog, plugin preview and side panel, track file, HTTP commands, background video (`BgVideoWriter`). |
+| `src/plugin/fishtrack/fish_simulator.hpp/.cpp` | `FishSimulator`: the simulated fish (sprite library, movement, painting; see [The simulated fish](#the-simulated-fish)). OpenCV only, no Qt. |
 | `src/plugin/fishtrack/test_fish_tracker.cpp` | Test and timing of `FishTracker` without BIAS and without a camera. |
+| `src/plugin/fishtrack/test_fish_simulator.cpp` | The simulated fish against `FishTracker`. |
+| `tools/fish_sprites/` | Offline tool that makes the sprite library from recordings. |
 | `src/plugin/fishtrack/CMakeLists.txt` | Library `fishtrack_plugin`; executable `test_fish_tracker` if `with_tests` is on. |
 | `src/plugin/base/bias_plugin.hpp/.cpp` | New virtual hooks for plugins (see [Hooks](#hooks-in-biasplugin-and-camerawindow)). |
 | `src/gui/camera_window.hpp/.cpp` | Camera crop for plugins, plugin preview zoom, registration of the plugin. |
@@ -127,6 +130,8 @@ New virtual functions in `BiasPlugin` (defaults do nothing or return empty / fal
 | `setCameraCrop(QRect crop)` | `applyPluginCameraCrop` | Start of a capture, before `reset()` | The crop in effect, in the same coordinates. Empty: frames are the whole image. Fish Track sets `cameraCrop_` and calls `setTrackerBackground()`. |
 | `showStillImage(const cv::Mat& image)` | `CameraWindow::restorePluginCameraCrop` | After a cropped capture stopped | One whole camera image, so the preview does not keep showing the crop. Fish Track shows it as "still image, not tracked". |
 | `getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize)` | `CameraWindow::drawPluginZoom` | Each redraw of the plugin preview while the mouse is over it | Return `size` x `size` 8 bit camera pixels around `imagePos` (pixels of the image from `getCurrentImage`), the centre pixel in whole-image coordinates, and the size of the video part of the preview. False: no zoom (for example over the side panel). |
+| `setPreviewMouse(QPointF imagePos, bool inside, bool leftDown)` | `CameraWindow::pluginHoverChanged` | Every mouse move, press and release over the plugin preview, and when it leaves | The mouse in pixels of the preview image and the left button, for plugins that use the mouse (the simulated fish). |
+| `bool wantsIdlePreview()` | `CameraWindow::updateDisplayOnTimer` | Every display update without a capture | True: `getCurrentImage` is called although nothing is capturing (the simulated fish makes its own frames). |
 
 `CameraWindow`:
 
@@ -136,6 +141,27 @@ New virtual functions in `BiasPlugin` (defaults do nothing or return empty / fal
 - The frame count and the "logging queue overflow" warning moved from the image into the status line.
 
 `ImageLabel`: mouse tracking is on; `mouseMoveEvent` and `leaveEvent` set `isHovering()` / `getHoverPos()` and emit `hoverChanged()`. `wheelEvent` emits `wheelTurned(steps)` only if something is connected to it; else the wheel goes to the parent as before. The camera window connects only the plugin preview label.
+
+## The simulated fish
+
+The panel next to the plugin preview has three radio buttons, **Real fish**, **Mouse follow** and **Simulate**. A simulated fish is pasted into the frames the tracker gets, so tracking, the track file and the closed-loop output can be tested without a fish. The mode is never saved: every start is "Real fish".
+
+| Part | Where | What |
+|---|---|---|
+| `FishSimulator` | `fish_simulator.hpp/.cpp` | Sprite library, movement, painting. Depends on OpenCV only (tested by `test_fish_simulator`). Not thread safe; the plugin calls it under its lock. |
+| Sprite library | `tools/fish_sprites` | Offline tool: cuts the fish out of recorded frames as contrast against the background ((frame - background) / background, 0 outside the fish) and stores the bouts of `bouts.csv`. Format in the header of `fish_sprites.cpp`. |
+| Modes in the plugin | `fishtrack_plugin.cpp` | `setSimMode`, `processFramesImpl` (paints the fish), `simTimerTick` (synthetic frames), `setPreviewMouse`, the radio buttons in `FishPanel`, commands `set-sim-mode`, `set-sim-mouse`, `get-sim-state`. |
+
+- **Painting:** the sprite nearest to the current speed and tail angle (also mirrored, with the sign of the tail angle changed) is scaled from the pixel size of the library (0.1356 mm) to `simMmPerPixel`, turned to the heading, and multiplied into the frame as `frame * (1 + contrast)`, so it takes on the brightness of the scene. Camera frames are copied first (the camera's buffer is also what the logger writes, so the fish is never in the video file).
+- **Mouse follow:** while the left button is held over the video of the plugin preview, the fish turns towards the mouse (at most 900 deg/s) and swims there (at most 100 mm/s), slower when it still has to turn and when close; the sprite follows the speed and the tail beats while it swims. `ImageLabel` has `isLeftDown()`; `CameraWindow::pluginHoverChanged` hands the mouse position and button to `BiasPlugin::setPreviewMouse`, which the plugin turns into pixels of the background image.
+- **Simulate:** bouts are drawn from the recorded ones (duration, distance and turn of one bout, rest from the interval of another). The speed over the bout is a quick start and a glide, the turn happens at the start. Near a wall (12 mm) the turn is replaced by one towards the middle of the tank. The tail bends to the side of the turn (about 2.3 degrees of turn per degree of mean tail angle).
+- **Arena and scale:** the tank rectangle of the tracking parameters (`tankLeft` ...), else the ROI, else the whole background; `simMmPerPixel` (default 0.1356) sets the pixel size.
+- **Without a camera capturing:** a timer (`simFps`, default 60) makes frames of the background image with the fish in them and runs them through `processFramesImpl(frames, true)`. The preview is refreshed as well (`BiasPlugin::wantsIdlePreview`). While the camera sends frames, no synthetic frames are made. A capture start restarts the simulation at time 0.
+- **Track file and queue:** entries with a simulated fish have `"simulated": true`, and `sim_x`, `sim_y`, `sim_theta` where it was put (in the coordinates of `x`, `y`, `theta`: centre of the ellipse, not the point between the eyes).
+- **Settings:** `simLibraryPath` (empty: `fish_sprites.bin` next to the program), `simSeed` (0: new every time), `simMmPerPixel`, `simFps`; the library path is also in the settings dialog ("Fish sprites").
+- **Commands** (`plugin-cmd`): `set-sim-mode` with `"mode": "real" | "mouse" | "simulate"`, `set-sim-mouse` with `x`, `y` (pixels of the background image) and `down` (stands in for the mouse), `get-sim-state`.
+- **Behaviour of the tracker:** it takes the simulated fish as it takes a real one. A fish that appears somewhere else (the mode was just switched: it starts in the middle of the tank) is a jump, and a fish that is lost is only picked up again when it moves.
+- **Test:** `test_fish_simulator <fish_sprites.bin> <background.png> [seconds]` runs both modes against `FishTracker` (mean error below 1 px in the test).
 
 ## How to add a parameter
 

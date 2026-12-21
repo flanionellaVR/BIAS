@@ -2109,6 +2109,17 @@ namespace bias
                 }
             }
 
+            // no capture, but the plugin makes images itself (the simulated fish of FishTrack)
+            if (!capturing_)
+            {
+                QPointer<BiasPlugin> idlePluginPtr = getCurrentPlugin();
+                if (!idlePluginPtr.isNull() && idlePluginPtr -> wantsIdlePreview())
+                {
+                    pluginImageMat = idlePluginPtr -> getCurrentImage();
+                    haveNewImage = !pluginImageMat.empty();
+                }
+            }
+
             if (haveNewImage)
             {
                 QImage pluginImage = matToQImage(pluginImageMat);
@@ -3811,6 +3822,27 @@ namespace bias
 
     void CameraWindow::pluginHoverChanged()
     {
+        // the mouse for the plugins that use it (the simulated fish follows it)
+        {
+            QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+            ImageLabel *label = pluginImageLabelPtr_;
+            if (!pluginPtr.isNull() && isPluginEnabled())
+            {
+                const QPixmap shown = label -> pixmap(Qt::ReturnByValue);
+                float scaleFactor = label -> getScaleFactor();
+                if (!shown.isNull() && scaleFactor > 0.0f && label -> isHovering())
+                {
+                    QRect shownRect = QStyle::alignedRect(QApplication::layoutDirection(), QFlag(label -> alignment()),
+                            shown.size(), label -> contentsRect());
+                    QPointF mouse = label -> getHoverPos() - shownRect.topLeft();
+                    pluginPtr -> setPreviewMouse(mouse / scaleFactor, true, label -> isLeftDown());
+                }
+                else
+                {
+                    pluginPtr -> setPreviewMouse(QPointF(), false, false);
+                }
+            }
+        }
         // redraw with the zoom (see drawPluginZoom); while capturing every frame does
         if (!capturing_ && tabWidgetPtr_ -> currentWidget() == pluginPreviewTabPtr_)
         {

@@ -20,6 +20,8 @@ set(
     fishtrack_plugin_SOURCES
     fish_tracker.hpp
     fish_tracker.cpp
+    fish_simulator.hpp
+    fish_simulator.cpp
     fishtrack_config.hpp
     fishtrack_config.cpp
     fishtrack_plugin.cpp
@@ -48,4 +50,7 @@ qt5_use_modules(fishtrack_plugin Core Widgets Gui)
 if (with_tests)
     add_executable(test_fish_tracker test_fish_tracker.cpp fish_tracker.cpp)
     target_link_libraries(test_fish_tracker ${OpenCV_LIBS})
+    # The simulated fish (sprite library from tools/fish_sprites) against the tracker
+    add_executable(test_fish_simulator test_fish_simulator.cpp fish_simulator.cpp fish_tracker.cpp)
+    target_link_libraries(test_fish_simulator ${OpenCV_LIBS})
 endif()

@@ -18,11 +18,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QButtonGroup>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -30,6 +33,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <cmath>
@@ -197,6 +201,14 @@ namespace bias
         json += QString("\"likelihood\": %1,").arg(ell.likelihood, 0, 'f', 4);
         json += QString("\"mask_frames\": %1,").arg(ell.maskFrames);
         json += QString("\"proc_ms\": %1").arg(result.procMs, 0, 'f', 3);
+        if (result.simulated) {
+            // the fish was simulated (not a real one): where it was put, as x, y and theta above
+            double sx = result.haveOrigin ? result.simX - result.originX : result.simX;
+            double sy = result.haveOrigin ? result.originY - result.simY : result.simY;
+            double st = result.haveOrigin ? -result.simTheta : result.simTheta;
+            json += QString(",\"simulated\": true,\"sim_x\": %1,\"sim_y\": %2,\"sim_theta\": %3")
+                    .arg(sx, 0, 'f', 3).arg(sy, 0, 'f', 3).arg(st, 0, 'f', 5);
+        }
         json += QString("}");
         return json;
     }
@@ -222,6 +234,10 @@ namespace bias
         setRequireTimer(false);
         setupUi();
         updateUiFromConfig();
+        // synthetic frames for the simulated fish while no camera is capturing
+        simTimer_ = new QTimer(this);
+        connect(simTimer_, SIGNAL(timeout()), this, SLOT(simTimerTick()));
+        simClockStart_ = std::chrono::steady_clock::now();
     }
 
     // Start of a capture
@@ -245,6 +261,11 @@ namespace bias
         bgSkip_ = std::max(1, config_.nFramesSkipBgEst);
         lastBgFrame_ = 0;
         tracker_.reset();
+        if (sim_.mode() != FISH_SIM_OFF) {
+            sim_.setArena(simArena());
+            sim_.start(sim_.mode(), 0.0); // the time stamps of the frames start again at 0
+            simTruth_ = FishSimTruth();
+        }
         FishTrackConfig config = config_;
         releaseLock();
         lastFramePreviewed_ = -1;
@@ -449,6 +470,13 @@ namespace bias
 
     void FishTrackPlugin::processFrames(QList<StampedImage> frameList)
     {
+        lastCameraFrame_ = std::chrono::steady_clock::now(); // the camera is sending: no synthetic frames
+        processFramesImpl(frameList, false);
+    }
+
+    // synthetic: a frame made here (the background image, no camera is capturing)
+    void FishTrackPlugin::processFramesImpl(QList<StampedImage> frameList, bool synthetic)
+    {
         if (frameList.isEmpty()) {
             return;
         }
@@ -460,6 +488,26 @@ namespace bias
         batchReceived_ = frameList.size();
         StampedImage latestFrame = frameList.back();
         frameList.clear();
+        if (synthetic) {
+            // the background image as the frame: a copy kept between frames, of which only the
+            // part the fish was in is put back from the background (not a copy of 20 MB per frame)
+            if (bgImage_.empty()) {
+                releaseLock();
+                return;
+            }
+            cv::Mat base = cameraCrop_.empty() ? bgImage_ : bgImage_(cameraCrop_);
+            if (simCanvas_.empty() || simCanvas_.size() != base.size() || simCanvasSource_ != bgImage_.data) {
+                simBase_ = toGray8(base).clone();
+                simCanvas_ = simBase_.clone();
+                simCanvasSource_ = bgImage_.data;
+                simDirty_ = cv::Rect();
+            }
+            else if (!simDirty_.empty()) {
+                simBase_(simDirty_).copyTo(simCanvas_(simDirty_));
+                simDirty_ = cv::Rect();
+            }
+            latestFrame.image = simCanvas_;
+        }
         if (latestFrame.image.type() != CV_8UC1) {
             if (!warnedFormat_) {
                 warnedFormat_ = true;
@@ -467,6 +515,19 @@ namespace bias
                         latestFrame.image.type(), latestFrame.image.channels());
             }
             latestFrame.image = toGray8(latestFrame.image);
+        }
+        // the simulated fish: pasted into (a copy of) the frame the tracker is given
+        simTruth_ = FishSimTruth();
+        if (sim_.mode() != FISH_SIM_OFF && sim_.hasLibrary() && !config_.computeBgMode) {
+            if (!synthetic) {
+                latestFrame.image = latestFrame.image.clone(); // the camera's buffer is not ours
+            }
+            sim_.advance(latestFrame.timeStamp);
+            cv::Rect painted = sim_.render(latestFrame.image, cameraCrop_.tl());
+            if (synthetic) {
+                simDirty_ = painted;
+            }
+            simTruth_ = sim_.truth();
         }
         currentImage_ = latestFrame.image;
         currentImageOffset_ = cameraCrop_.tl();
@@ -481,6 +542,138 @@ namespace bias
             trackFrame(latestFrame);
         }
         releaseLock();
+    }
+
+    // The simulated fish
+    // ------------------------------------------------------------------------
+
+    // lock is held by the caller. The tank, else the ROI, else the whole background, in background pixels.
+    cv::Rect2d FishTrackPlugin::simArena() const
+    {
+        const FishTrackParams& p = config_.track;
+        if (p.tankWidth > 0.0 && p.tankHeight > 0.0) {
+            return cv::Rect2d(p.tankLeft, p.tankTop, p.tankWidth, p.tankHeight);
+        }
+        if (p.roiType == FISH_ROI_RECTANGLE && p.roiWidth > 0.0 && p.roiHeight > 0.0) {
+            return cv::Rect2d(p.roiLeft, p.roiTop, p.roiWidth, p.roiHeight);
+        }
+        if (p.roiType == FISH_ROI_CIRCLE && p.roiRadius > 0.0) {
+            return cv::Rect2d(p.roiCenterX - p.roiRadius, p.roiCenterY - p.roiRadius, 2.0 * p.roiRadius, 2.0 * p.roiRadius);
+        }
+        if (!bgImage_.empty()) {
+            return cv::Rect2d(0, 0, bgImage_.cols, bgImage_.rows);
+        }
+        return cv::Rect2d(0, 0, 4000, 4000);
+    }
+
+    // lock is held by the caller; false (and simStatus_) if there are no sprites to use
+    bool FishTrackPlugin::ensureSimLibrary()
+    {
+        QString path = config_.simLibraryPath.trimmed();
+        if (path.isEmpty()) {
+            // next to the program: the usual place for the library
+            QString beside = QCoreApplication::applicationDirPath() + "/fish_sprites.bin";
+            if (QFileInfo::exists(beside)) path = beside;
+        }
+        if (path.isEmpty()) {
+            simStatus_ = QString("No sprite library. Set its file in the plugin settings (\"Fish sprites\"); "
+                    "tools/fish_sprites makes it from recordings.");
+            return false;
+        }
+        if (sim_.hasLibrary() && simLoadedPath_ == path.toStdString()) {
+            return true;
+        }
+        std::string error;
+        if (!sim_.loadLibrary(path.toStdString(), error)) {
+            simStatus_ = QString::fromStdString(error);
+            fprintf(stderr, "FishTrack: simulated fish: %s\n", error.c_str());
+            return false;
+        }
+        simLoadedPath_ = path.toStdString();
+        printf("FishTrack: sprite library %s: %zu sprites, %zu bouts\n", path.toStdString().c_str(), sim_.spriteCount(), sim_.boutCount());
+        fflush(stdout);
+        return true;
+    }
+
+    void FishTrackPlugin::setSimMode(FishSimMode mode)
+    {
+        acquireLock();
+        simStatus_.clear();
+        if (mode != FISH_SIM_OFF && !ensureSimLibrary()) {
+            mode = FISH_SIM_OFF;
+        }
+        if (mode != FISH_SIM_OFF) {
+            if (bgImage_.empty() && !tracker_.isReady()) {
+                // frames from a camera work without one, but there is nothing to put the fish on otherwise
+                simStatus_ = QString("No background image yet: the fish is added to camera frames only.");
+            }
+            sim_.setMmPerPixel(config_.simMmPerPixel);
+            sim_.setSeed((unsigned)config_.simSeed);
+            sim_.setArena(simArena());
+        }
+        if (mode != sim_.mode()) {
+            simClockStart_ = std::chrono::steady_clock::now();
+            sim_.start(mode, haveFrame_ && !showingStill_ ? timeStamp_ : 0.0);
+            simTruth_ = FishSimTruth();
+        }
+        QString status = simStatus_;
+        simActive_ = sim_.mode() != FISH_SIM_OFF;
+        releaseLock();
+        showSimSource((int)mode, status);
+        if (simTimer_ != nullptr) {
+            if (mode != FISH_SIM_OFF && !simTimer_->isActive()) {
+                simTimer_->start(std::max(5, (int)std::lround(1000.0 / std::max(1.0, config_.simFps))));
+            }
+            else if (mode == FISH_SIM_OFF) {
+                simTimer_->stop();
+            }
+        }
+        lastFramePreviewed_ = -1;
+    }
+
+    FishSimMode FishTrackPlugin::getSimMode()
+    {
+        acquireLock();
+        FishSimMode mode = sim_.mode();
+        releaseLock();
+        return mode;
+    }
+
+    // The mouse over the preview, in pixels of the background image for the simulated fish
+    void FishTrackPlugin::setPreviewMouse(QPointF imagePos, bool inside, bool leftDown)
+    {
+        if (!tryLock(PREVIEW_LOCK_TRY_MS)) {
+            return;
+        }
+        if (sim_.mode() == FISH_SIM_MOUSE && previewScale_ > 0.0) {
+            inside = inside && imagePos.x() >= 0.0 && imagePos.y() >= 0.0
+                && imagePos.x() < previewVideoSize_.width && imagePos.y() < previewVideoSize_.height;
+            sim_.setMouse(cv::Point2d(imagePos.x() / previewScale_ + previewFrameOffset_.x,
+                                      imagePos.y() / previewScale_ + previewFrameOffset_.y), inside, leftDown);
+        }
+        releaseLock();
+    }
+
+    // While no camera is capturing: a frame of the background image with the simulated fish in it,
+    // run through the same path as a camera frame
+    void FishTrackPlugin::simTimerTick()
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(now - lastCameraFrame_).count() < 1.0 && lastCameraFrame_.time_since_epoch().count() != 0) {
+            return; // the camera sends frames
+        }
+        acquireLock();
+        bool ok = sim_.mode() != FISH_SIM_OFF && !config_.computeBgMode && !bgImage_.empty() && tracker_.isReady();
+        StampedImage frame;
+        if (ok) {
+            // frame.image is made in processFramesImpl: the background image with the fish in it
+            frame.timeStamp = std::chrono::duration<double>(now - simClockStart_).count();
+            frame.frameCount = ++simFrame_;
+        }
+        releaseLock();
+        if (ok) {
+            processFramesImpl(QList<StampedImage>() << frame, true);
+        }
     }
 
     // Top left corner of a zoom of size x size in an image of width x height: its centre on
@@ -779,12 +972,55 @@ namespace bias
                 textPtr_->setStyleSheet("color: #e6e6e6;");
                 textPtr_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
 
+                // where the fish comes from: the camera, or a simulated fish (fish_simulator.hpp)
+                QWidget *sourcePtr = new QWidget(this);
+                QVBoxLayout *sourceLayout = new QVBoxLayout(sourcePtr);
+                sourceLayout->setContentsMargins(0, 0, 0, 6);
+                sourceLayout->setSpacing(2);
+                sourceLayout->addWidget(makeHeadingLabel("fish source", sourcePtr));
+                const char *names[3] = {"Real fish", "Mouse follow", "Simulate"};
+                const char *tips[3] = {
+                    "Track the fish the camera sees.",
+                    "A simulated fish, made from recorded fish, swims towards the mouse while the left button is held over the preview.",
+                    "A simulated fish, made from recorded fish, swims by itself with bouts like the recorded ones."};
+                sourceGroupPtr_ = new QButtonGroup(this);
+                for (int i = 0; i < 3; i++) {
+                    sourceButtons_[i] = new QRadioButton(names[i], sourcePtr);
+                    sourceButtons_[i]->setToolTip(tips[i]);
+                    sourceButtons_[i]->setStyleSheet("color: #e6e6e6;");
+                    sourceGroupPtr_->addButton(sourceButtons_[i], i);
+                    sourceLayout->addWidget(sourceButtons_[i]);
+                    connect(sourceButtons_[i], &QRadioButton::toggled, this, [this, i](bool checked) {
+                        if (checked && onSourceChanged && !settingSource_) onSourceChanged(i);
+                    });
+                }
+                sourceButtons_[0]->setChecked(true);
+                sourceStatusPtr_ = new QLabel(sourcePtr);
+                sourceStatusPtr_->setWordWrap(true);
+                sourceStatusPtr_->setStyleSheet("color: #ffa040;");
+                sourceStatusPtr_->setVisible(false);
+                sourceLayout->addWidget(sourceStatusPtr_);
+
                 QVBoxLayout *layout = new QVBoxLayout(this);
                 layout->setContentsMargins(8, 8, 8, 8);
+                layout->addWidget(sourcePtr);
                 layout->addWidget(plotsPtr_);
                 layout->addWidget(textPtr_);
                 layout->addStretch(1);
                 setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+            }
+
+            // called in the GUI thread when the user picks a source; 0 real fish, 1 mouse follow, 2 simulate
+            std::function<void(int)> onSourceChanged;
+
+            // shows the source without calling onSourceChanged; status: a problem to show, if any
+            void setSource(int source, const QString& status)
+            {
+                settingSource_ = true;
+                sourceButtons_[std::max(0, std::min(2, source))]->setChecked(true);
+                settingSource_ = false;
+                sourceStatusPtr_->setText(status);
+                sourceStatusPtr_->setVisible(!status.isEmpty());
             }
 
             void setData(const FishPanelData& data)
@@ -834,6 +1070,10 @@ namespace bias
                 return html + "</table>";
             }
 
+            QButtonGroup *sourceGroupPtr_;
+            QRadioButton *sourceButtons_[3];
+            QLabel *sourceStatusPtr_;
+            bool settingSource_ = false;
             QWidget *plotsPtr_;
             QLabel *maskLabelPtr_, *fishLabelPtr_, *textPtr_;
             InsetView *maskPtr_, *fishPtr_;
@@ -924,6 +1164,20 @@ namespace bias
             };
             auto areaText = [](double area) { return area >= 0.0 ? QString("%1 px").arg(area, 0, 'f', 0) : QString("-"); };
             auto msText = [](double bin) { return bin >= 0.0 ? QString("%1 ms").arg(bin / 100.0, 0, 'f', 2) : QString("-"); };
+            if (simTruth_.valid && !showingStill_) {
+                // what the tracker is given: a fish put into the frame
+                lines << QString("SIMULATED FISH");
+                lines << QString("source\t%1").arg(sim_.mode() == FISH_SIM_MOUSE ? "mouse follow" : "simulate");
+                lines << QString("true position\t(%1, %2)").arg(simTruth_.x, 0, 'f', 0).arg(simTruth_.y, 0, 'f', 0);
+                lines << QString("true speed\t%1 mm/s").arg(simTruth_.speedMmS, 0, 'f', 0);
+                if (result_.ellipse.found) {
+                    lines << QString("tracked minus true\t%1 px").arg(std::hypot(result_.ellipse.centerX - simTruth_.x,
+                            result_.ellipse.centerY - simTruth_.y), 0, 'f', 1);
+                }
+                else {
+                    lines << QString("tracked minus true\tnot found");
+                }
+            }
             lines << QString("FISH");
             if (showingStill_) {
                 lines << QString("position\tstill image, not tracked");
@@ -1001,10 +1255,20 @@ namespace bias
         return preview;
     }
 
+    // the source radio buttons of the panel, if there is one yet
+    void FishTrackPlugin::showSimSource(int source, const QString& status)
+    {
+        if (!panel_.isNull()) {
+            static_cast<FishPanel*>(panel_.data())->setSource(source, status);
+        }
+    }
+
     QWidget* FishTrackPlugin::getPreviewPanel()
     {
         if (panel_.isNull()) {
             FishPanel *panel = new FishPanel;
+            panel->onSourceChanged = [this](int source) { setSimMode((FishSimMode)source); };
+            panel->setSource((int)sim_.mode(), simStatus_);
             panel_ = panel;
         }
         return panel_;
@@ -1238,6 +1502,34 @@ namespace bias
             else if (cmd == "get-stats") {
                 value = statsToJson(getStats());
             }
+            else if (cmd == "set-sim-mode" || cmd == "set-sim-mouse" || cmd == "get-sim-state") {
+                // the simulated fish: mode "real", "mouse" or "simulate"; the mouse in pixels of the
+                // background image with the button state (what the mouse over the preview does)
+                if (cmd == "set-sim-mode") {
+                    QString mode = cmdMap["mode"].toString().toLower();
+                    FishSimMode m = FISH_SIM_OFF;
+                    if (mode == "mouse") m = FISH_SIM_MOUSE;
+                    else if (mode == "simulate") m = FISH_SIM_SIMULATE;
+                    else if (mode != "real" && mode != "off") {
+                        rtnStatus.success = false;
+                        rtnStatus.message = QString("FishTrackPlugin::runCmdFromMap: mode must be real, mouse or simulate, not %1").arg(mode);
+                        return rtnStatus;
+                    }
+                    setSimMode(m);
+                }
+                else if (cmd == "set-sim-mouse") {
+                    acquireLock();
+                    sim_.setMouse(cv::Point2d(cmdMap["x"].toDouble(), cmdMap["y"].toDouble()), true, cmdMap["down"].toBool());
+                    releaseLock();
+                }
+                acquireLock();
+                FishSimTruth truth = sim_.truth();
+                const char *names[3] = {"real", "mouse", "simulate"};
+                value = QString("{\"mode\": \"%1\",\"sprites\": %2,\"status\": \"%3\",\"x\": %4,\"y\": %5,\"theta\": %6,\"speed_mm_s\": %7}")
+                        .arg(names[(int)sim_.mode()]).arg((qulonglong)sim_.spriteCount()).arg(QString(simStatus_).replace('"', '\''))
+                        .arg(truth.x, 0, 'f', 2).arg(truth.y, 0, 'f', 2).arg(truth.theta, 0, 'f', 4).arg(truth.speedMmS, 0, 'f', 1);
+                releaseLock();
+            }
             else {
                 rtnStatus.success = false;
                 rtnStatus.message = QString("FishTrackPlugin::runCmdFromMap: unknown cmd %1").arg(cmd);
@@ -1311,6 +1603,12 @@ namespace bias
             nextBgVideoTime_ = frame.timeStamp + config_.bgVideoInterval;
         }
         result.trackedTime = QDateTime::currentMSecsSinceEpoch();
+        if (simTruth_.valid) {
+            result.simulated = true;
+            result.simX = simTruth_.x;
+            result.simY = simTruth_.y;
+            result.simTheta = simTruth_.theta;
+        }
         QPointF originPos;
         if (config_.origin(originPos)) {
             result.haveOrigin = true;
@@ -1686,6 +1984,15 @@ namespace bias
         trackLayout->addWidget(trackFilePathLineEdit_);
         trackLayout->addWidget(trackFilePathButton_);
 
+        simLibraryLineEdit_ = new QLineEdit(this);
+        simLibraryLineEdit_->setToolTip("Sprite library of the simulated fish (modes Mouse follow and Simulate in the panel next "
+                "to the preview), written by tools/fish_sprites from recordings. Empty: fish_sprites.bin next to the program");
+        simLibraryButton_ = new QPushButton("...", this);
+        simLibraryButton_->setMaximumWidth(32);
+        QHBoxLayout *simLayout = new QHBoxLayout();
+        simLayout->addWidget(simLibraryLineEdit_);
+        simLayout->addWidget(simLibraryButton_);
+
         statsLabel_ = new QLabel(this);
 
         QFormLayout *formLayout = new QFormLayout();
@@ -1720,6 +2027,7 @@ namespace bias
         formLayout->addRow("", headFromShapeCheckBox_);
         formLayout->addRow("", showForegroundCheckBox_);
         formLayout->addRow("Track file", trackLayout);
+        formLayout->addRow("Fish sprites", simLayout);
         formLayout->addRow("Tracking", statsLabel_);
 
         QPushButton *applyButton = new QPushButton("Apply", this);
@@ -1758,6 +2066,7 @@ namespace bias
         connect(loadBgButton_, SIGNAL(clicked()), this, SLOT(loadBgPushButtonClicked()));
         connect(bgImageFilePathButton_, SIGNAL(clicked()), this, SLOT(bgImageFilePathButtonClicked()));
         connect(trackFilePathButton_, SIGNAL(clicked()), this, SLOT(trackFilePathButtonClicked()));
+        connect(simLibraryButton_, SIGNAL(clicked()), this, SLOT(simLibraryButtonClicked()));
         connect(modeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(algorithmComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(roiTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
@@ -1810,6 +2119,7 @@ namespace bias
         showForegroundCheckBox_->setChecked(config.showForeground);
         cropCameraCheckBox_->setChecked(config.cropCamera);
         trackFilePathLineEdit_->setText(config.trackFilePath);
+        simLibraryLineEdit_->setText(config.simLibraryPath);
         uiOriginPoints_ = config.originPoints;
         updateOriginLabel();
         setUiEnabled();
@@ -2242,6 +2552,7 @@ namespace bias
         config.showForeground = showForegroundCheckBox_->isChecked();
         config.cropCamera = cropCameraCheckBox_->isChecked();
         config.trackFilePath = trackFilePathLineEdit_->text().trimmed();
+        config.simLibraryPath = simLibraryLineEdit_->text().trimmed();
         config.originPoints = uiOriginPoints_;
     }
 
@@ -2346,6 +2657,15 @@ namespace bias
         QString path = QFileDialog::getSaveFileName(this, "Select Track File", dir, "JSON Files (*.json)");
         if (!path.isEmpty()) {
             trackFilePathLineEdit_->setText(path);
+        }
+    }
+
+    void FishTrackPlugin::simLibraryButtonClicked()
+    {
+        QString dir = QFileInfo(simLibraryLineEdit_->text()).absolutePath();
+        QString path = QFileDialog::getOpenFileName(this, "Select Sprite Library", dir, "Sprite libraries (*.bin);;All files (*)");
+        if (!path.isEmpty()) {
+            simLibraryLineEdit_->setText(path);
         }
     }
 

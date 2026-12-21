@@ -34,6 +34,8 @@ namespace bias
             // pixels around it; hovering is false once it has left the label
             bool isHovering() const { return hovering_; }
             QPoint getHoverPos() const { return hoverPos_; }
+            // the left mouse button is held (pressed on the label)
+            bool isLeftDown() const { return leftDown_; }
 
         public slots:
             void setPixmap(const QPixmap &pixmap);
@@ -57,6 +59,7 @@ namespace bias
             QPoint boxEnd_;
 
             bool hovering_;
+            bool leftDown_ = false;
             QPoint hoverPos_;
 
             QRect getSelectBoxRect();
