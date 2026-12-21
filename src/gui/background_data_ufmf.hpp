@@ -6,7 +6,7 @@ namespace cv {class Mat;}
 
 namespace bias
 {
-    class StampedImage;
+    struct StampedImage;
 
     class BackgroundData_ufmf
     {

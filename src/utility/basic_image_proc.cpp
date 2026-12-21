@@ -87,7 +87,7 @@ namespace bias
             double area = cv::contourArea(contours[i]);
             if (area > maxArea)
             {
-                maxArea = area;
+                maxArea = static_cast<unsigned int>(area);
                 maxAreaInd = i;
             }
         }

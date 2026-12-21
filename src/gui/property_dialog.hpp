@@ -23,14 +23,14 @@ namespace bias
 
             PropertyDialog(
                     QWidget *parent=0,
-                    Qt::WindowFlags f=0
+                    Qt::WindowFlags f=Qt::WindowFlags()
                     );
 
             PropertyDialog(
                     std::shared_ptr<Lockable<Camera>> cameraPtr,
                     PropertyType propertyType, 
                     QWidget *parent=0,
-                    Qt::WindowFlags f=0
+                    Qt::WindowFlags f=Qt::WindowFlags()
                     );
 
         private slots:

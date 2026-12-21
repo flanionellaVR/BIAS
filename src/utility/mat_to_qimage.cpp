@@ -16,7 +16,7 @@ namespace bias
                     qImageBuffer, 
                     mat.cols, 
                     mat.rows, 
-                    mat.step, 
+                    static_cast<int>(mat.step), 
                     QImage::Format_Indexed8
                     );
 
@@ -33,7 +33,7 @@ namespace bias
                     qImageBuffer, 
                     matBGR.cols, 
                     matBGR.rows, 
-                    matBGR.step, 
+                    static_cast<int>(matBGR.step), 
                     QImage::Format_RGB888
                     );
             return img.rgbSwapped();
@@ -45,7 +45,7 @@ namespace bias
                     qImageBuffer, 
                     mat.cols, 
                     mat.rows, 
-                    mat.step, 
+                    static_cast<int>(mat.step), 
                     QImage::Format_RGB888
                     );
             return img.rgbSwapped();

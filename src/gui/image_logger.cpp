@@ -93,7 +93,7 @@ namespace bias
             }
             newStampedImage = logImageQueuePtr_ -> front();
             logImageQueuePtr_ -> pop();
-            logQueueSize =  logImageQueuePtr_ -> size();
+            logQueueSize = static_cast<unsigned int>(logImageQueuePtr_ -> size());
             logImageQueuePtr_ -> releaseLock();
 
             frameCount_++;

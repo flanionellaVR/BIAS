@@ -40,7 +40,7 @@ namespace bias
     bool PulseDevice::startPulse()
     {
         QByteArray cmd;
-        cmd.append(QString("[%1,]\n").arg(CMD_ID_START_PULSE));
+        cmd.append(QString("[%1,]\n").arg(CMD_ID_START_PULSE).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -48,7 +48,7 @@ namespace bias
     bool PulseDevice::stopPulse()
     {
         QByteArray cmd;
-        cmd.append(QString("[%1,]\n").arg(CMD_ID_STOP_PULSE));
+        cmd.append(QString("[%1,]\n").arg(CMD_ID_STOP_PULSE).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -56,7 +56,7 @@ namespace bias
     bool PulseDevice::setPulseLength(unsigned long pulseLength)
     {
         QByteArray cmd;
-        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_SET_PULSE_LENGTH).arg(pulseLength));
+        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_SET_PULSE_LENGTH).arg(pulseLength).toLatin1());
         return writeCmd(cmd);
     }
 
@@ -65,7 +65,7 @@ namespace bias
     {
         unsigned long pulseLength = 0;
         QByteArray cmd;
-        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_PULSE_LENGTH));
+        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_PULSE_LENGTH).toLatin1());
 
         QByteArray rsp;
         bool rspOk = writeCmdGetRsp(cmd,rsp);
@@ -89,7 +89,7 @@ namespace bias
     {
         int pin = 0;
         QByteArray cmd;
-        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_OUTPUT_PIN));
+        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_OUTPUT_PIN).toLatin1());
 
         QByteArray rsp;
         bool rspOk = writeCmdGetRsp(cmd,rsp);
@@ -113,14 +113,14 @@ namespace bias
     bool PulseDevice::setOutputPin(int outputPin)
     {
         QByteArray cmd;
-        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_SET_OUTPUT_PIN).arg(outputPin));
+        cmd.append(QString("[%1,%2]\n").arg(CMD_ID_SET_OUTPUT_PIN).arg(outputPin).toLatin1());
         return writeCmd(cmd);
     }
 
     QVector<int> PulseDevice::getAllowedOutputPin(bool *ok)
     {
         QByteArray cmd;
-        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_ALLOWED_OUTPUT_PIN));
+        cmd.append(QString("[%1,]\n").arg(CMD_ID_GET_ALLOWED_OUTPUT_PIN).toLatin1());
 
         QByteArray rsp;
         bool rspOk = writeCmdGetRsp(cmd,rsp);
