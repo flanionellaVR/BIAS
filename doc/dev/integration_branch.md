@@ -31,7 +31,7 @@ and does not push.
 | `fix/build-warnings` | #47 | MSVC warnings |
 | `fix/clearer-connect-error` | #52 | Plain-words connection errors |
 | `feature/arena-camera-backend` | #54 | LUCID Arena SDK backend, start without a camera SDK |
-| `feature/fishtrack-simulated-fish` | new | Fish Track simulated fish (Mouse follow, Simulate), `tools/fish_sprites` |
+| `feature/fishtrack-simulated-fish` | #59 | Fish Track simulated fish (Mouse follow, Simulate), `tools/fish_sprites` |
 | `feature/fish-behavior-analysis` | none | Offline fish tracking and behaviour analysis tools (`tools/fish_analysis`), the analysis of issue #56 |
 
 `feature/arena-backend` (#42, the first Arena version) is not in it: `feature/arena-camera-backend` replaced it.
