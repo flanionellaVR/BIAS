@@ -405,14 +405,24 @@ namespace bias
         }
     }
 
+    // 8 bit greyscale of a camera image. Colour cameras (e.g. Lucid ATV124S-C) can send three or
+    // four channels, some modes 16 bit; tracking and the preview work on 8 bit mono.
+    static cv::Mat toGray8(const cv::Mat& image)
+    {
+        cv::Mat gray = image;
+        if (gray.channels() == 3) cv::cvtColor(gray, gray, cv::COLOR_BGR2GRAY);
+        else if (gray.channels() == 4) cv::cvtColor(gray, gray, cv::COLOR_BGRA2GRAY);
+        if (gray.depth() == CV_16U) gray.convertTo(gray, CV_8U, 1.0 / 256.0);
+        else if (gray.depth() != CV_8U) gray.convertTo(gray, CV_8U);
+        return gray;
+    }
+
     void FishTrackPlugin::showStillImage(const cv::Mat& image)
     {
         if (image.empty()) {
             return;
         }
-        cv::Mat gray;
-        if (image.channels() == 3) cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
-        else gray = image;
+        cv::Mat gray = toGray8(image);
         acquireLock();
         currentImage_ = gray;
         currentImageOffset_ = cameraImageOrigin();
@@ -450,6 +460,14 @@ namespace bias
         batchReceived_ = frameList.size();
         StampedImage latestFrame = frameList.back();
         frameList.clear();
+        if (latestFrame.image.type() != CV_8UC1) {
+            if (!warnedFormat_) {
+                warnedFormat_ = true;
+                fprintf(stderr, "FishTrack: camera images have type %d (%d channels), converting to 8 bit mono\n",
+                        latestFrame.image.type(), latestFrame.image.channels());
+            }
+            latestFrame.image = toGray8(latestFrame.image);
+        }
         currentImage_ = latestFrame.image;
         currentImageOffset_ = cameraCrop_.tl();
         showingStill_ = false;
@@ -839,7 +857,7 @@ namespace bias
         int step = std::max(1, (maxSide + config_.previewMaxSize - 1) / config_.previewMaxSize);
         cv::Size previewSize(std::max(1, currentImage_.cols / step), std::max(1, currentImage_.rows / step));
         cv::Mat gray, preview;
-        cv::resize(currentImage_, gray, previewSize, 0, 0, cv::INTER_NEAREST);
+        cv::resize(toGray8(currentImage_), gray, previewSize, 0, 0, cv::INTER_NEAREST);
         cv::cvtColor(gray, preview, cv::COLOR_GRAY2BGR);
         const double scale = 1.0 / step;
 

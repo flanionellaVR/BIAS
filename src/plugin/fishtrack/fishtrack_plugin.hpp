@@ -155,6 +155,7 @@ namespace bias
             static const double MOTION_PLOT_SECONDS;
             bool haveFrame_;
             bool warnedNotReady_;
+            bool warnedFormat_ = false;
             bool firstLogEntry_;
             std::shared_ptr<BgVideoWriter> bgVideoWriter_; // background as it follows the scene
             // Part of the background image the camera sends during this capture; empty:
