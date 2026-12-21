@@ -45,6 +45,7 @@ BIAS provides the following features:
 - [BIAS JSON configuration](doc/bias_json_config.md)
 - [Setting up a build environment on Windows 7 & 8](doc/build_environ_setup_win.md)
 - [Developer: thread affinity](doc/dev/thread_affinity.md)
+- [Developer: ufmf background histogram](doc/dev/ufmf_background_histogram.md)
 
 ## Installation
 

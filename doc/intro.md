@@ -53,3 +53,4 @@ Note, BIAS can only use one backend at a time and the software must be compiled 
 ## Developer documentation
 
 - [Thread affinity](dev/thread_affinity.md)
+- [ufmf background histogram](dev/ufmf_background_histogram.md)
