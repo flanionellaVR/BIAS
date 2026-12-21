@@ -50,6 +50,8 @@ BIAS provides the following features:
 - [Developer: dialog sizes and display scaling](doc/dev/dialog_scaling.md)
 - [Developer: connection error messages](doc/dev/connect_errors.md)
 - [Developer: multithreaded MJPG avi writer](doc/dev/avi_mjpeg_writer.md)
+- [LUCID cameras (Arena SDK backend)](doc/arena_camera_backend.md)
+- [Developer: Arena SDK backend](doc/dev/arena_backend.md)
 
 ## Installation
 
@@ -384,7 +386,7 @@ otherwise). Developed and tested with Arena SDK 1.0.85.12 and an Atlas
 ATV204S-M (monochrome, GigE Vision).
 
 ```powershell
-cmake -S . -B build-arena `
+cmake -S . -B build `
     -G "Visual Studio 17 2022" `
     -A x64 `
     -DOpenCV_DIR=C:\Code\opencv4\build `
@@ -396,7 +398,7 @@ cmake -S . -B build-arena `
     -Dwith_video_backend=ON `
     -Dwith_qt_gui=ON `
     -Dwith_tests=ON
-cmake --build build-arena --config Release
+cmake --build build --config Release
 ```
 
 Notes:
