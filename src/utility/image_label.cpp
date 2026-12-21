@@ -2,6 +2,7 @@
 #include "camera_facade.hpp"
 #include <QtDebug>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPointer>
 #include <QPixmap>
 #include <QApplication>
@@ -19,6 +20,8 @@ namespace bias
         boxInProgress_ = false;
         boxBegin_ = QPoint(0,0);
         boxEnd_ = QPoint(0,0);
+        hovering_ = false;
+        setMouseTracking(true); // mouse moves without a button pressed, for the zoom
 
     }
 
@@ -198,8 +201,33 @@ namespace bias
     }
 
 
+    void ImageLabel::wheelEvent(QWheelEvent *event)
+    {
+        int steps = event -> angleDelta().y() / 120;
+        // only where something uses it; elsewhere the wheel goes to the parent as before
+        if (steps != 0 && receivers(SIGNAL(wheelTurned(int))) > 0)
+        {
+            emit wheelTurned(steps);
+            event -> accept();
+            return;
+        }
+        QLabel::wheelEvent(event);
+    }
+
+
+    void ImageLabel::leaveEvent(QEvent *event)
+    {
+        hovering_ = false;
+        emit hoverChanged();
+        QLabel::leaveEvent(event);
+    }
+
+
     void ImageLabel::mouseMoveEvent(QMouseEvent *event)
     {
+        hovering_ = true;
+        hoverPos_ = event -> pos();
+        emit hoverChanged();
         if (boxInProgress_)
         {
             int ok;

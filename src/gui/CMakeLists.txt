@@ -121,6 +121,7 @@ target_link_libraries(
     stampede_plugin
     grab_detector_plugin
     flytrack_plugin
+    fishtrack_plugin
     )
 if(WIN32)
     # MiniDumpWriteDump for the crash handler in main.cpp
