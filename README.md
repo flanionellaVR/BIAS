@@ -48,6 +48,7 @@ BIAS provides the following features:
 - [Developer: ufmf background histogram](doc/dev/ufmf_background_histogram.md)
 - [Developer: FlyTrack with large images](doc/dev/flytrack_large_images.md)
 - [Developer: dialog sizes and display scaling](doc/dev/dialog_scaling.md)
+- [Developer: connection error messages](doc/dev/connect_errors.md)
 
 ## Installation
 
