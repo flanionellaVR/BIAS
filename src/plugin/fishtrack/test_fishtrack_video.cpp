@@ -1,0 +1,373 @@
+// The Fish Track tracker on a recorded video, without BIAS and without a camera:
+// for tuning the settings on a recording and for checking a change of the tracker.
+//
+//   test_fishtrack_video <video> <output folder> [key=value ...]
+//
+// The background is the median of lit frames spread over the video (or bg=<image>).
+// Every frame is tracked with FishTracker::trackAll(). The program writes, into the
+// output folder:
+//   background.png  the background used
+//   track.csv       one line per frame: lit, fish found, and x, y, theta, a, b, area
+//                   of each fish (empty if not found), and the time tracking took
+//   overlay_*.png   frames with the fish drawn: every overlayEvery-th frame, and up
+//                   to 40 frames in which not all fish were found
+// and prints the share of the lit frames with all fish found in each 10 s of the
+// video and in its last 10 s, and the time per frame.
+//
+// Keys, as in FishTrackParams: numFish, algorithm (subsample, resize_area, full_res),
+// downsampleFactor, fishVsBgMode (darker, brighter, any), relativeThreshold,
+// backgroundThreshold, minArea, maxArea, maxCandidates, mergeCells, shiftTolerance,
+// fillHoles, minLitFraction, bgFadeTime, maxSpeed, reachSlack, areaSigma,
+// splitAreaFactor, fishLostAfter, weightByContrast (0 or 1), refineFullRes (0 or 1).
+// Others: roi=<left>,<top>,<width>,<height> (a rectangle ROI), bg=<image file>,
+// bgFrames=<frames in the median> (200), fps=<frame rate> (default: the video's),
+// start=<first frame> (0), count=<frames> (all), overlayEvery=<frames> (0: none),
+// crop=1 (track only the box of the ROI, as the plugin does with the camera crop).
+
+#include "fish_tracker.hpp"
+#include <opencv2/opencv.hpp>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace bias;
+
+static const double PI = 3.14159265358979323846;
+static const int MAX_MISS_OVERLAYS = 40;
+
+static cv::Mat toGray(const cv::Mat& frame)
+{
+    if (frame.channels() == 1) return frame;
+    cv::Mat gray;
+    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+    return gray;
+}
+
+// Median of lit frames spread over the video, each scaled to the brightness of the brightest
+static cv::Mat backgroundFromVideo(const std::string& path, int nFrames, double minLitFraction)
+{
+    cv::VideoCapture cap(path);
+    int total = (int)cap.get(cv::CAP_PROP_FRAME_COUNT);
+    if (!cap.isOpened() || total <= 0) return cv::Mat();
+    int step = std::max(1, total / std::max(1, nFrames));
+    std::vector<cv::Mat> frames;
+    std::vector<double> means;
+    cv::Mat frame;
+    for (int i = 0; i < total; i++) {
+        if (i % step != 0) {
+            if (!cap.grab()) break;
+            continue;
+        }
+        if (!cap.read(frame)) break;
+        cv::Mat gray = toGray(frame).clone();
+        means.push_back(cv::mean(gray)[0]);
+        frames.push_back(gray);
+    }
+    if (frames.empty()) return cv::Mat();
+    double maxMean = *std::max_element(means.begin(), means.end());
+    std::vector<cv::Mat> lit;
+    for (size_t i = 0; i < frames.size(); i++) {
+        if (means[i] >= std::max(0.5, minLitFraction) * maxMean) {
+            cv::Mat scaled;
+            frames[i].convertTo(scaled, CV_8U, maxMean / std::max(1.0, means[i]));
+            lit.push_back(scaled);
+        }
+    }
+    printf("background: median of %d of %d frames (brightness at least %.0f%% of the brightest)\n",
+            (int)lit.size(), (int)frames.size(), 100.0 * std::max(0.5, minLitFraction));
+    return medianOfImages(lit);
+}
+
+static void drawFish(cv::Mat& image, const std::vector<FishEllipse>& fishes)
+{
+    static const cv::Scalar colors[] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 255, 0), cv::Scalar(255, 128, 0), cv::Scalar(0, 255, 255)};
+    for (size_t i = 0; i < fishes.size(); i++) {
+        const FishEllipse& f = fishes[i];
+        if (!f.found) continue;
+        cv::Scalar color = colors[i % 4];
+        double cx = (f.centerX != 0.0 || f.centerY != 0.0) ? f.centerX : f.x;
+        double cy = (f.centerX != 0.0 || f.centerY != 0.0) ? f.centerY : f.y;
+        cv::ellipse(image, cv::Point2d(cx, cy), cv::Size2d(std::max(1.0, f.a), std::max(1.0, f.b)),
+                f.theta * 180.0 / PI, 0, 360, color, 1, cv::LINE_AA);
+        cv::Point2d p(f.x, f.y);
+        cv::Point2d head(f.x + 1.2 * f.a * std::cos(f.theta), f.y + 1.2 * f.a * std::sin(f.theta));
+        cv::arrowedLine(image, p, head, color, 1, cv::LINE_AA, 0, 0.3);
+        cv::putText(image, std::to_string(i + 1), p + cv::Point2d(8, -8), cv::FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv::LINE_AA);
+    }
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "usage: test_fishtrack_video <video> <output folder> [key=value ...]\n");
+        return 2;
+    }
+    std::string videoPath = argv[1];
+    std::string outDir = argv[2];
+
+    FishTrackParams params;
+    std::string bgPath;
+    int bgFrames = 200;
+    double fps = 0.0;
+    long start = 0, count = -1;
+    int overlayEvery = 0;
+    bool crop = false;
+    std::map<std::string, std::function<void(const std::string&)>> keys = {
+        {"numFish", [&](const std::string& v) { params.numFish = std::stoi(v); }},
+        {"algorithm", [&](const std::string& v) { fishTrackAlgorithmFromString(v, params.algorithm); }},
+        {"downsampleFactor", [&](const std::string& v) { params.downsampleFactor = std::stoi(v); }},
+        {"fishVsBgMode", [&](const std::string& v) {
+            params.fishVsBgMode = v == "darker" ? FISH_DARKER_THAN_BG : v == "brighter" ? FISH_BRIGHTER_THAN_BG : FISH_ANY_DIFFERENCE_BG; }},
+        {"relativeThreshold", [&](const std::string& v) { params.relativeThreshold = std::stod(v); }},
+        {"backgroundThreshold", [&](const std::string& v) { params.backgroundThreshold = std::stoi(v); }},
+        {"minArea", [&](const std::string& v) { params.minArea = std::stoi(v); }},
+        {"maxArea", [&](const std::string& v) { params.maxArea = std::stod(v); }},
+        {"maxCandidates", [&](const std::string& v) { params.maxCandidates = std::stoi(v); }},
+        {"mergeCells", [&](const std::string& v) { params.mergeCells = std::stoi(v); }},
+        {"shiftTolerance", [&](const std::string& v) { params.shiftTolerance = std::stoi(v); }},
+        {"fillHoles", [&](const std::string& v) { params.fillHoles = std::stoi(v); }},
+        {"minLitFraction", [&](const std::string& v) { params.minLitFraction = std::stod(v); }},
+        {"bgFadeTime", [&](const std::string& v) { params.bgFadeTime = std::stod(v); }},
+        {"maxSpeed", [&](const std::string& v) { params.maxSpeed = std::stod(v); }},
+        {"reachSlack", [&](const std::string& v) { params.reachSlack = std::stod(v); }},
+        {"areaSigma", [&](const std::string& v) { params.areaSigma = std::stod(v); }},
+        {"splitAreaFactor", [&](const std::string& v) { params.splitAreaFactor = std::stod(v); }},
+        {"fishLostAfter", [&](const std::string& v) { params.fishLostAfter = std::stod(v); }},
+        {"speedScale", [&](const std::string& v) { params.speedScale = std::stod(v); }},
+        {"mustMoveWithin", [&](const std::string& v) { params.mustMoveWithin = std::stod(v); }},
+        {"moveToAcquireAfter", [&](const std::string& v) { params.moveToAcquireAfter = std::stod(v); }},
+        {"reflectionDistance", [&](const std::string& v) { params.reflectionDistance = std::stod(v); }},
+        {"relearnAfter", [&](const std::string& v) { params.relearnAfter = std::stod(v); }},
+        {"minFollowFishLikelihood", [&](const std::string& v) { params.minFollowFishLikelihood = std::stod(v); }},
+        {"lostAfter", [&](const std::string& v) { params.lostAfter = std::stod(v); }},
+        {"acquireLikelihood", [&](const std::string& v) { params.acquireLikelihood = std::stod(v); }},
+        {"maskUpdateLikelihood", [&](const std::string& v) { params.maskUpdateLikelihood = std::stod(v); }},
+        {"minLikelihood", [&](const std::string& v) { params.minLikelihood = std::stod(v); }},
+        {"confirmLikelihood", [&](const std::string& v) { params.confirmLikelihood = std::stod(v); }},
+        {"positionNoise", [&](const std::string& v) { params.positionNoise = std::stod(v); }},
+        {"shapeSigma", [&](const std::string& v) { params.shapeSigma = std::stod(v); }},
+        {"bootstrapMinArea", [&](const std::string& v) { params.bootstrapMinArea = std::stod(v); }},
+        {"bootstrapMaxArea", [&](const std::string& v) { params.bootstrapMaxArea = std::stod(v); }},
+        {"bootstrapMinElongation", [&](const std::string& v) { params.bootstrapMinElongation = std::stod(v); }},
+        {"maxAreaFactor", [&](const std::string& v) { params.maxAreaFactor = std::stod(v); }},
+        {"acquireMinFishLikelihood", [&](const std::string& v) { params.acquireMinFishLikelihood = std::stod(v); }},
+        {"pathMissLikelihood", [&](const std::string& v) { params.pathMissLikelihood = std::stod(v); }},
+        {"pathEnterLikelihood", [&](const std::string& v) { params.pathEnterLikelihood = std::stod(v); }},
+        {"pathTracking", [&](const std::string& v) { params.pathTracking = std::stoi(v) != 0; }},
+        {"pickedUpMustMove", [&](const std::string& v) { params.pickedUpMustMove = std::stoi(v) != 0; }},
+        {"stillAnywhere", [&](const std::string& v) { params.stillAnywhere = std::stoi(v) != 0; }},
+        {"rankByDistance", [&](const std::string& v) { params.rankByDistance = std::stoi(v) != 0; }},
+        {"headFromShape", [&](const std::string& v) { params.headFromShape = std::stoi(v) != 0; }},
+        {"learnFromContinuity", [&](const std::string& v) { params.learnFromContinuity = std::stoi(v) != 0; }},
+        {"globalCandidates", [&](const std::string& v) { params.globalCandidates = std::stoi(v); }},
+        {"maskAdaptFrames", [&](const std::string& v) { params.maskAdaptFrames = std::stoi(v); }},
+        {"weightByContrast", [&](const std::string& v) { params.weightByContrast = std::stoi(v) != 0; }},
+        {"refineFullRes", [&](const std::string& v) { params.refineFullRes = std::stoi(v) != 0; }},
+        {"roi", [&](const std::string& v) {
+            std::vector<double> values;
+            size_t from = 0;
+            while (from <= v.size()) {
+                size_t comma = v.find(',', from);
+                values.push_back(std::stod(v.substr(from, comma == std::string::npos ? std::string::npos : comma - from)));
+                if (comma == std::string::npos) break;
+                from = comma + 1;
+            }
+            if (values.size() == 4) {
+                params.roiType = FISH_ROI_RECTANGLE;
+                params.roiLeft = values[0]; params.roiTop = values[1]; params.roiWidth = values[2]; params.roiHeight = values[3];
+            } }},
+        {"bg", [&](const std::string& v) { bgPath = v; }},
+        {"bgFrames", [&](const std::string& v) { bgFrames = std::stoi(v); }},
+        {"fps", [&](const std::string& v) { fps = std::stod(v); }},
+        {"start", [&](const std::string& v) { start = std::stol(v); }},
+        {"count", [&](const std::string& v) { count = std::stol(v); }},
+        {"overlayEvery", [&](const std::string& v) { overlayEvery = std::stoi(v); }},
+        {"crop", [&](const std::string& v) { crop = std::stoi(v) != 0; }},
+    };
+    for (int i = 3; i < argc; i++) {
+        std::string arg = argv[i];
+        size_t eq = arg.find('=');
+        auto it = eq == std::string::npos ? keys.end() : keys.find(arg.substr(0, eq));
+        if (it == keys.end()) {
+            fprintf(stderr, "unknown argument %s\n", argv[i]);
+            return 2;
+        }
+        it->second(arg.substr(eq + 1));
+    }
+
+    cv::Mat bg = bgPath.empty() ? backgroundFromVideo(videoPath, bgFrames, params.minLitFraction)
+                                : cv::imread(bgPath, cv::IMREAD_GRAYSCALE);
+    if (bg.empty()) {
+        fprintf(stderr, "no background image\n");
+        return 1;
+    }
+    cv::imwrite(outDir + "/background.png", bg);
+    const cv::Mat fullBg = bg;
+
+    // camera crop: the box of the ROI with the margin the plugin adds
+    cv::Rect cropRect(0, 0, bg.cols, bg.rows);
+    FishTrackParams trackParams = params;
+    if (crop && params.roiType == FISH_ROI_RECTANGLE) {
+        int margin = params.shiftTolerance + 2 * params.downsampleFactor;
+        cropRect = cv::Rect(cvRound(params.roiLeft) - margin, cvRound(params.roiTop) - margin,
+                cvRound(params.roiWidth) + 2 * margin, cvRound(params.roiHeight) + 2 * margin) & cropRect;
+        bg = fullBg(cropRect).clone();
+        trackParams.roiLeft -= cropRect.x;
+        trackParams.roiTop -= cropRect.y;
+        printf("crop: %d x %d at (%d, %d)\n", cropRect.width, cropRect.height, cropRect.x, cropRect.y);
+    }
+
+    cv::VideoCapture cap(videoPath);
+    if (!cap.isOpened()) {
+        fprintf(stderr, "could not open %s\n", videoPath.c_str());
+        return 1;
+    }
+    if (fps <= 0.0) fps = cap.get(cv::CAP_PROP_FPS);
+    if (fps <= 0.0) fps = 150.0;
+    if (start > 0) cap.set(cv::CAP_PROP_POS_FRAMES, (double)start);
+
+    FishTracker tracker;
+    tracker.setBackground(bg, trackParams);
+    if (!tracker.isReady()) {
+        fprintf(stderr, "tracker not ready (background %d x %d)\n", bg.cols, bg.rows);
+        return 1;
+    }
+    FILE* csv = nullptr;
+#ifdef _MSC_VER
+    if (fopen_s(&csv, (outDir + "/track.csv").c_str(), "w") != 0) csv = nullptr;
+#else
+    csv = fopen((outDir + "/track.csv").c_str(), "w");
+#endif
+    if (csv == nullptr) {
+        fprintf(stderr, "could not write to %s\n", outDir.c_str());
+        return 1;
+    }
+    fprintf(csv, "frame,time,lit,found");
+    for (int i = 1; i <= std::max(1, params.numFish); i++) {
+        fprintf(csv, ",x%d,y%d,theta%d,a%d,b%d,area%d", i, i, i, i, i, i);
+    }
+    fprintf(csv, ",proc_ms\n");
+
+    struct FrameResult { double time; bool lit; bool all; };
+    std::vector<FrameResult> frames;
+    std::vector<double> procMs;
+    int missOverlays = 0;
+    cv::Mat frame;
+    for (long n = start; count < 0 || n < start + count; n++) {
+        if (!cap.read(frame)) break;
+        cv::Mat gray = toGray(frame);
+        if (gray.size() != fullBg.size()) {
+            fprintf(stderr, "frame %ld is %d x %d, background %d x %d\n", n, gray.cols, gray.rows, fullBg.cols, fullBg.rows);
+            return 1;
+        }
+        cv::Mat cropped = gray(cropRect).clone(); // as the camera would send it
+        double t = n / fps;
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<FishEllipse> fishes = tracker.trackAll(cropped, t);
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        for (FishEllipse& f : fishes) {
+            f.x += cropRect.x;
+            f.y += cropRect.y;
+            f.centerX += cropRect.x;
+            f.centerY += cropRect.y;
+        }
+        bool lit = tracker.lastFrameLit();
+        int found = 0;
+        for (const FishEllipse& f : fishes) found += f.found ? 1 : 0;
+        bool all = lit && found == (int)fishes.size();
+        frames.push_back({t, lit, all});
+        if (n > start) procMs.push_back(ms);
+
+        fprintf(csv, "%ld,%.4f,%d,%d", n, t, lit ? 1 : 0, found);
+        for (const FishEllipse& f : fishes) {
+            if (f.found) fprintf(csv, ",%.2f,%.2f,%.4f,%.2f,%.2f,%.0f", f.x, f.y, f.theta, f.a, f.b, f.area);
+            else fprintf(csv, ",,,,,,");
+        }
+        fprintf(csv, ",%.3f\n", ms);
+
+        bool miss = lit && !all && missOverlays < MAX_MISS_OVERLAYS;
+        if ((overlayEvery > 0 && (n - start) % overlayEvery == 0) || miss) {
+            cv::Mat color;
+            cv::cvtColor(gray, color, cv::COLOR_GRAY2BGR);
+            if (params.roiType == FISH_ROI_RECTANGLE) {
+                cv::rectangle(color, cv::Rect2d(params.roiLeft, params.roiTop, params.roiWidth, params.roiHeight),
+                        cv::Scalar(0, 200, 255), 1);
+            }
+            for (const FishEllipse& c : tracker.getLastCandidates()) {
+                cv::circle(color, cv::Point2d(c.x + cropRect.x, c.y + cropRect.y), 3, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
+            }
+            drawFish(color, fishes);
+            char name[64];
+            snprintf(name, sizeof(name), "/overlay_%s%06ld.png", miss ? "miss_" : "", n);
+            cv::imwrite(outDir + name, color);
+            if (miss) missOverlays++;
+        }
+    }
+    fclose(csv);
+
+    // the model of each fish (several fish): outline and features, head to the right, 4 x
+    for (int i = 0; i < params.numFish && params.numFish > 1; i++) {
+        const cv::Mat& outline = tracker.getFishOutline(i);
+        const cv::Mat& features = tracker.getFishFeatures(i);
+        if (outline.empty()) continue;
+        cv::Mat a, b, both;
+        outline.convertTo(a, CV_8U, 255.0);
+        if (!features.empty()) {
+            double maxValue = 0.0;
+            cv::minMaxLoc(features, nullptr, &maxValue);
+            features.convertTo(b, CV_8U, maxValue > 0.0 ? 255.0 / maxValue : 0.0);
+        }
+        else {
+            b = cv::Mat::zeros(a.size(), CV_8U);
+        }
+        cv::vconcat(a, b, both);
+        cv::resize(both, both, cv::Size(), 4.0, 4.0, cv::INTER_NEAREST);
+        cv::imwrite(outDir + "/model_fish" + std::to_string(i + 1) + ".png", both);
+        printf("model of fish %d: %d frames\n", i + 1, tracker.getFishModelFrames(i));
+    }
+    if (frames.empty()) {
+        fprintf(stderr, "no frames read\n");
+        return 1;
+    }
+
+    // share of the lit frames with all fish, per 10 s and in the last 10 s
+    auto share = [&](double t0, double t1, long& lit, long& all) {
+        lit = all = 0;
+        for (const FrameResult& f : frames) {
+            if (f.time >= t0 && f.time < t1 && f.lit) {
+                lit++;
+                if (f.all) all++;
+            }
+        }
+        return lit > 0 ? 100.0 * all / lit : 0.0;
+    };
+    double tEnd = frames.back().time + 1e-9;
+    long lit = 0, all = 0, unlit = 0;
+    for (const FrameResult& f : frames) unlit += f.lit ? 0 : 1;
+    double minShare = 100.0;
+    for (double t0 = frames.front().time; t0 < tEnd; t0 += 10.0) {
+        double s = share(t0, std::min(t0 + 10.0, tEnd), lit, all);
+        if (lit > 0) {
+            printf("  %6.1f - %6.1f s: %5.1f%% (%ld of %ld lit frames)\n", t0, std::min(t0 + 10.0, tEnd), s, all, lit);
+            if (t0 + 10.0 <= tEnd) minShare = std::min(minShare, s);
+        }
+    }
+    double whole = share(frames.front().time, tEnd, lit, all);
+    printf("all frames: %.1f%% (%ld of %ld lit frames, %ld unlit)\n", whole, all, lit, unlit);
+    double last = share(tEnd - 10.0, tEnd, lit, all);
+    printf("last 10 s: %.1f%% (%ld of %ld lit frames); worst full 10 s: %.1f%%\n", last, all, lit, minShare);
+    if (!procMs.empty()) {
+        std::vector<double> sorted = procMs;
+        std::sort(sorted.begin(), sorted.end());
+        auto q = [&](double p) { return sorted[std::min(sorted.size() - 1, (size_t)(p * sorted.size()))]; };
+        printf("time per frame: median %.2f ms, 95th percentile %.2f ms, 99th %.2f ms, max %.2f ms\n",
+                q(0.5), q(0.95), q(0.99), sorted.back());
+    }
+    return 0;
+}

@@ -216,6 +216,22 @@ namespace bias
         // one which was fish half of the time (the beating tail) counts this much.
         // 1: all cells count the same.
         double unstableCellWeight = 0.25;
+
+        // Number of fish in the tank. With 1 the fish is tracked as described above
+        // (mask, path tracking, eyes). With more, trackAll() finds them by size and
+        // contrast and follows each from frame to frame (see trackAll()).
+        int numFish = 1;
+        // Pulsed light: a frame is only tracked if its brightness inside the ROI is at
+        // least this fraction of the background's. Darker frames are "unlit": not
+        // tracked and not counted. A lit frame darker or brighter than the background
+        // is scaled to its brightness before it is compared. 0: every frame is tracked.
+        double minLitFraction = 0.0;
+        // Several fish: a candidate at least this many times the area of one fish can
+        // be two fish touching each other; it is then split in two.
+        double splitAreaFactor = 1.6;
+        // Several fish: a fish not found for longer than this is lost; it is then
+        // picked up again anywhere, by size and contrast.
+        double fishLostAfter = 1.0;
     };
 
     struct FishEllipse
@@ -268,6 +284,20 @@ namespace bias
             // timeStamp: time of the frame in seconds, for the speed of the fish.
             FishEllipse track(const cv::Mat& frame, double timeStamp);
 
+            // All numFish fish in a frame, one entry per fish (found or not). The order
+            // follows the fish from frame to frame as long as they are told apart; which
+            // fish is which is not known otherwise. x, y is the centre of the bright (or
+            // dark) mass of the fish, theta points to its head. With numFish 1 this is
+            // track() in a vector.
+            std::vector<FishEllipse> trackAll(const cv::Mat& frame, double timeStamp);
+
+            // Pulsed light (minLitFraction): brightness of a frame inside the ROI relative
+            // to the background (1: as bright), on a coarse grid; and whether it is lit.
+            double frameBrightness(const cv::Mat& frame) const;
+            bool isLit(const cv::Mat& frame) const;
+            // whether the last frame given to track() or trackAll() was lit
+            bool lastFrameLit() const { return lastLit_; }
+
             // Forget the fish: mask, running averages and last position (start of a capture)
             void reset();
 
@@ -298,6 +328,12 @@ namespace bias
 
             // The candidates of the last frame with their likelihoods, for tests
             const std::vector<FishEllipse>& getLastCandidates() const { return lastCandidates_; }
+
+            // Several fish: the model of fish i (outline and features, head to the right,
+            // see trackAll) and the frames it was built from; empty before the first
+            const cv::Mat& getFishOutline(int i) const;
+            const cv::Mat& getFishFeatures(int i) const;
+            int getFishModelFrames(int i) const;
 
         private:
 
@@ -437,13 +473,64 @@ namespace bias
                     double minAreaMask, bool refine, double timeStamp, std::vector<Candidate>& candidates) const;
             double maxCandidateArea() const;
             void sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const;
+            void sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const;
             double maskSimilarity(const cv::Mat& aligned) const;
+            double maskSimilarity(const cv::Mat& aligned, const cv::Mat& mask) const;
             bool sampleAlignedGray(const Candidate& candidate, double theta, cv::Mat& aligned) const;
+            bool sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const;
             double graySimilarity(const cv::Mat& aligned) const;
+            static double graySimilarity(const cv::Mat& aligned, const cv::Mat& mask);
             void scoreCandidate(Candidate& candidate, double timeStamp) const;
             bool touchesWall(const Candidate& candidate) const;
             void rebuildBounds(int row0, int row1);
             void updateBackground(const cv::Mat& frame, double timeStamp, const Candidate* fish);
+            void updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<const Candidate*>& fishes);
+
+            // Pulsed light: the frame to compare (frame, or scaled to the brightness of the
+            // background), or nullptr if it is unlit. Sets lastLit_.
+            const cv::Mat* litFrame(const cv::Mat& frame);
+            bool lastLit_ = true;
+            cv::Mat scaledFrame_;
+            cv::Rect brightnessBox_;    // inside of the ROI, on the full image
+            double bgBrightness_ = 0.0; // mean of the background on the grid of frameBrightness
+            // the foreground mask of a frame (step 1 of track()); scale, offset and refine
+            // as findCandidates() needs them
+            void foreground(const cv::Mat& frame, double& scale, cv::Point& offset, bool& refine);
+
+            // Several fish (trackAll()). One per fish, in the order of the result.
+            struct FishState
+            {
+                bool active = false;    // found within fishLostAfter
+                double x = 0.0, y = 0.0; // last position (centre of the mass)
+                double theta = 0.0;     // last heading, towards the head
+                bool haveTheta = false;
+                double lastTime = 0.0;  // when it was last found
+                std::deque<cv::Point3d> history; // x, y, time over the last MULTI_MOTION_WINDOW
+                double flipEvidence = 0.0; // running mean of the votes against the heading
+                // The model of the fish, with its head to the right, MASK_HEIGHT x MASK_WIDTH
+                // cells of cellSize px: its outline (share of the frames each cell was
+                // fish, CV_32F) and its features (the contrast inside it, CV_32F, mean 1)
+                cv::Mat outline;
+                cv::Mat features;
+                int outlineFrames = 0;
+                int featureFrames = 0;
+                double cellSize = 0.0;
+            };
+            std::vector<FishState> fishStates_;
+            double multiLogArea_ = 0.0; // running mean of the log of the area of one fish
+            int multiAreaFrames_ = 0;
+            std::vector<FishEllipse> trackSeveral(const cv::Mat& frame, double timeStamp);
+            double chooseHead(FishState& state, double x, double y, double axis, double a,
+                    double tail, double model, double timeStamp, double& agreement) const;
+            // similarity of a candidate with the model of a fish, its head at theta (0 to 1);
+            // -1 if the model is not built yet
+            double modelSimilarity(const Candidate& candidate, const FishState& state, double theta) const;
+            void learnModel(const Candidate& candidate, FishState& state, double theta);
+            void splitCandidate(const Candidate& candidate, const FishState& state0, const FishState& state1,
+                    Candidate& part0, Candidate& part1) const;
+            // The tail: faint contrast along the axis beyond one end of the fish. From -1
+            // (the tail lies towards axis, the head at axis + pi) to 1 (the head at axis).
+            double tailVote(const cv::Mat& frame, double cx, double cy, double axis, double a) const;
     };
 
     // Per pixel median of images of the same size (8 bit, one channel)

@@ -107,6 +107,10 @@ namespace bias
         configMap.insert("outsideMinContrast", track.outsideMinContrast);
         configMap.insert("weightByContrast", track.weightByContrast);
         configMap.insert("unstableCellWeight", track.unstableCellWeight);
+        configMap.insert("numFish", track.numFish);
+        configMap.insert("minLitFraction", track.minLitFraction);
+        configMap.insert("splitAreaFactor", track.splitAreaFactor);
+        configMap.insert("fishLostAfter", track.fishLostAfter);
         configMap.insert("maxArea", track.maxArea);
         configMap.insert("maxAreaFactor", track.maxAreaFactor);
         configMap.insert("shapeSigma", track.shapeSigma);
@@ -219,6 +223,10 @@ namespace bias
         readDouble("outsideMinContrast", track.outsideMinContrast);
         readBool("weightByContrast", track.weightByContrast);
         readDouble("unstableCellWeight", track.unstableCellWeight);
+        readInt("numFish", track.numFish, 1);
+        readDouble("minLitFraction", track.minLitFraction);
+        readDouble("splitAreaFactor", track.splitAreaFactor);
+        readDouble("fishLostAfter", track.fishLostAfter);
         readDouble("maxArea", track.maxArea);
         readDouble("maxAreaFactor", track.maxAreaFactor);
         readDouble("shapeSigma", track.shapeSigma);

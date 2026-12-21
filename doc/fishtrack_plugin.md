@@ -163,6 +163,10 @@ These keys have no field in the dialog. Set them in the BIAS configuration file 
 | `minLikelihood` | `0` | 0 to 1 | Below this likelihood no candidate is taken: `found` is false. |
 | `maxTrackQueueLength` | `10000` | frames | Tracked frames kept for the HTTP track commands. The oldest are dropped. Minimum 1. |
 | `previewMaxSize` | `1024` | px | Longer side of the video in the plugin preview. Minimum 64. |
+| `numFish` | `1` | fish | Number of fish in the tank. With more than 1 the fish are found as described in [Several fish](#several-fish). Minimum 1. |
+| `minLitFraction` | `0` | fraction | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. |
+| `splitAreaFactor` | `1.6` | - | Several fish: a candidate at least this many times the area of one fish can be two fish touching each other; it is then split between them. |
+| `fishLostAfter` | `1.0` | s | Several fish: a fish not found for longer than this is lost and picked up again anywhere. |
 
 ### Fixed parameters
 
@@ -196,6 +200,35 @@ Example:
     }
 }
 ```
+
+## Several fish
+
+With `numFish` larger than 1, each frame is compared with the background as for one fish, and the candidates are found and fitted in the same way. Then:
+
+- **A model of each fish.** Each fish has its own model, built like the fish mask of one fish: its outline (the share of the frames each cell of the mask was fish) and a grayscale mask of its internal features (their contrast to the background, for example the swim bladder, which is brighter than the background in a lit tank). Both are kept with the head to the right, in cells scaled to the size of that fish. A frame adds to the model only if the fish is alone (no other fish within 6 of its semi-axes, not split) and its heading agrees with what this frame shows. The model is used once it was built from 25 frames.
+- **Which candidate is which fish.** Each fish takes the candidate (or none) that makes the sum of costs smallest: the distance from its last position (in units of `reachSlack`), how unlike one fish the candidate's area is (`areaSigma`, once the area of a fish has been learned from 20 frames), and how unlike the model of this fish it is. A fish only takes a candidate within `maxSpeed` x time + `reachSlack` of its last position. A fish lost for longer than `fishLostAfter` takes the most fish-like candidate anywhere.
+- **Two fish touching each other.** A candidate at least `splitAreaFactor` times the area of one fish may be taken by two fish. Its pixels are then split between them (2-means, started at their last positions) and each part is fitted on its own.
+- **The head.** Votes for either end of the axis: the model (its similarity with the head at either end), the tail, and the way the fish swam over the last 0.1 s. The tail of a small transparent fish is a long, faint line (often below the threshold) behind the part that is found, the head a short part ahead of it: the contrast is averaged along the axis from 2 to 4 semi-axes beyond the centre, at both ends, and the head is at the end with less of it. A fish keeps its heading while it is followed; the heading turns to the other end only once the votes for it persist (about 0.1 s).
+- **The position** `x`, `y` is the centre of the contrast of the fish (its brightest part), not the midpoint of the eyes (these fish have no eye marks to find). There is no path tracking.
+- **Which fish is which** is kept from frame to frame as long as the fish are told apart; after two fish touched or one was lost, they may change places.
+
+A frame counts as found in the side panel, in `get-stats` and in the share of the last 10 s only if all fish were found. The track file has the first fish in the usual fields and all of them in `fish`, see [Track file](#track-file).
+
+Settings used for 2 adult Danionella in a lit tank seen from above (camera 1920 x 1200, 150 frames per second with an external trigger): `numFish` 2, `fishVsBgMode` `fish_brighter_than_bg`, `algorithm` `full_res`, `relativeThreshold` 0.15, `backgroundThreshold` 10, `minArea` 30, `maxArea` 3000, `maxCandidates` 8, `mergeCells` 4, `shiftTolerance` 2, `fillHoles` 3, `bgFadeTime` 10, `maxSpeed` 2000, `reachSlack` 20, a rectangle ROI inside the walls and the camera crop on.
+
+- **Largest move per frame.** These fish moved at most 29 px from one frame to the next (99.99% of the moves up to 24 px). `maxSpeed` 2000 px/s and `reachSlack` 20 px allow 33 px per frame at 150 fps, more for a fish not found for a few frames. A looser limit (80 px per frame) let a fish jump to something else near the wall.
+- **Light that drifts.** The light of this tank changed by 6 to 30 gray levels within 5 minutes, unevenly over the tank. With a fixed background (`bgFadeTime` 0) a background more than a few minutes old then shows bright "fish" where the light got brighter. Compute the background just before tracking and let it follow the scene (`bgFadeTime` 10); the fish themselves keep their background while they are followed.
+
+## Pulsed light
+
+If the light is pulsed and the camera is not synchronised to it (for example a light strobed at 150 Hz and a camera running free at 163 fps), only some frames are lit. With `minLitFraction` > 0:
+
+- The brightness of each frame inside the ROI is compared with that of the background. A frame darker than `minLitFraction` of it is unlit: it is not tracked, the preview keeps the last lit frame, and it does not count in the share of the last 10 s ("unlit, not counted" in the side panel, `frames_unlit` in `get-stats`).
+- Of the frames waiting, the newest lit one is tracked.
+- A lit frame lit for only part of the exposure is scaled to the brightness of the background before it is compared.
+- In "Compute Background Image" mode only frames at least `minLitFraction` as bright as the brightest are kept, and they are scaled to its brightness before the median.
+
+The better fix is to trigger the camera from the signal that pulses the light, so that every frame is lit.
 
 ## Camera crop
 
@@ -253,6 +286,9 @@ The closing brackets are written when the capture stops. If BIAS stops in any ot
 | `likelihood` | 0 to 1 | The product of the two; `likelihood_fish` alone while there is no mask. |
 | `mask_frames` | frames | Frames the fish mask was built from so far. |
 | `proc_ms` | ms | Time tracking of the frame took. |
+| `lit` | - | false for an unlit frame (`minLitFraction`); it was not tracked. |
+| `n_found` | - | Several fish only: how many fish were found in this frame. |
+| `fish` | - | Several fish only: all fish, one object each with `found`, `x`, `y`, `a`, `b`, `theta`, `area` (as above, `null` if not found) and `likelihood`. The fields above are those of the first fish. |
 
 **theta.** Without an origin, theta is measured in the image: 0 points to the right, and positive angles turn towards +y, which is down on the screen, so clockwise as you see it. With an origin, the sign of theta is turned: 0 points to the right and positive angles turn counterclockwise, as in the usual math convention with y up.
 
@@ -316,7 +352,8 @@ Below them, the text in sections:
 |---|---|
 | time since start | Capture time of the last frame (h:mm:ss). |
 | received | Frames handed to the plugin since the start. |
-| with the fish | Frames with the fish since the start, and their share of the frames received. |
+| unlit, not counted | Frames not tracked as the light was off (`minLitFraction`); only shown if there were any. |
+| with the fish (with all fish) | Frames with the fish (with several fish: with all of them) since the start, and their share of the lit frames received. |
 | last 10 s, last 60 s | Frames with the fish of the frames received over the last 10 s and 60 s of capture time. Skipped frames count as not found. |
 | skipped | Frames not tracked because a newer frame was waiting. |
 
@@ -344,7 +381,7 @@ http://localhost:5010/?plugin-cmd={"plugin":"FishTrack","cmd":"get-stats"}
 | `pop-back-track` | The newest tracked frame, and removes it. |
 | `get-last-clear-track` | The newest tracked frame, and empties the queue. |
 | `get-arena-params` | The ROI as a track entry: circle: `x`, `y` the centre, `a` = `b` the radius; rectangle: `x`, `y` the centre, `a` and `b` half the width and height. In pixels of the background image (never from the origin). `found` is false without a ROI. |
-| `get-stats` | `{"frames_received", "frames_processed", "frames_skipped", "frames_found", "mean_ms", "max_ms", "algorithm", "opencl_fallback"}` since the start of the capture. |
+| `get-stats` | `{"frames_received", "frames_processed", "frames_skipped", "frames_found", "frames_unlit", "last_10s_received", "last_10s_found", "last_10s_share", "mean_ms", "max_ms", "algorithm", "opencl_fallback"}` since the start of the capture; `last_10s_*` are the lit frames received and the frames with the fish (all fish) in the last 10 s of capture time, as in the side panel. |
 
 The queue holds up to `maxTrackQueueLength` frames. With an empty queue the track commands fail with "Track queue empty". The track commands have the names and meaning of the FlyTrack plugin's commands.
 
@@ -361,7 +398,8 @@ The queue holds up to `maxTrackQueueLength` frames. With an empty queue the trac
 
 ## Known limits
 
-- One fish only.
+- Several fish (`numFish` > 1) are told apart by where they were and by their models; which fish is which can still change after they touched, and then their models are learned further under the new order. There is no eye detection and no path tracking for several fish, and the side panel shows no fish mask for them.
+- The head of several fish is found from the tail, as for small transparent fish; it may be wrong for fish whose tail is not fainter and longer than their head.
 - Mono 8 bit frames only. The frame size must match the background image (or the part of it the camera shows); otherwise frames are not tracked and a message is printed once per capture.
 - Without a background image nothing is tracked.
 - Auto-fit is made for a lit square tank seen from above and may be wrong for other setups.

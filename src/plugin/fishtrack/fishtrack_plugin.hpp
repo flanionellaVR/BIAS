@@ -53,7 +53,9 @@ namespace bias
         double captureTime = 0.0; // time stamp of the frame (s since the start of the capture)
         qint64 trackedTime = 0;   // when tracking of the frame finished (ms since epoch)
         double procMs = 0.0;      // time tracking of the frame took
-        FishEllipse ellipse;
+        FishEllipse ellipse;      // the fish; with several fish (numFish), the first
+        std::vector<FishEllipse> fishes; // with several fish: all of them, found or not
+        bool lit = true;          // false: unlit frame (minLitFraction), not tracked
         // origin of the coordinates in the track file (FishTrackConfig::originPoints), in
         // pixels of the whole camera image; without one the file has camera pixels
         bool haveOrigin = false;
@@ -68,7 +70,12 @@ namespace bias
         unsigned long framesReceived = 0;  // frames handed to the plugin
         unsigned long framesProcessed = 0; // frames tracked
         unsigned long framesSkipped = 0;   // frames dropped because a newer one was waiting
-        unsigned long framesFound = 0;     // frames in which a fish was found
+        unsigned long framesFound = 0;     // frames in which a fish (all fish) was found
+        unsigned long framesUnlit = 0;     // frames not tracked as the light was off (minLitFraction)
+        // the last 10 s of capture time: lit frames received, and frames with all fish
+        // (filled in by getStats)
+        unsigned long last10sReceived = 0;
+        unsigned long last10sFound = 0;
         double sumMs = 0.0;
         double maxMs = 0.0;
     };
@@ -129,6 +136,7 @@ namespace bias
             std::vector<cv::Mat> bgFrames_; // frames kept for the background image
             unsigned long bgSkip_;         // frames between two frames kept
             unsigned long lastBgFrame_;
+            double bgMaxMean_ = 0.0;       // brightest frame seen for the background (minLitFraction)
             FishTrackResult result_;       // of the current frame
             FishTrackStats stats_;
             // the last 60 s of frames: time stamp, frames received, whether the fish was found

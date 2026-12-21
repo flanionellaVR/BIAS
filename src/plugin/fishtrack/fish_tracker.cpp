@@ -3,10 +3,85 @@
 #include <opencv2/core/ocl.hpp>
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <limits>
 
 namespace bias
 {
     static const double FISH_PI = 3.14159265358979323846;
+
+    // Pulsed light: the brightness of a frame is measured on every this many pixels of
+    // every this many rows inside the ROI
+    static const int BRIGHTNESS_GRID = 8;
+    // A lit frame within this fraction of the background's brightness is not scaled
+    static const double BRIGHTNESS_TOLERANCE = 0.02;
+
+    // Several fish (trackAll). Costs of a choice of candidates for the fish (sums of
+    // -log likelihood and distance in reachSlack); the cheapest choice is taken.
+    // A fish not found in this frame although it is followed:
+    static const double MULTI_MISS_COST = 4.0;
+    // A lost fish taking a candidate (plus -log of how much it is like a fish), and
+    // staying lost; it takes a candidate at least exp(-1) as much like a fish:
+    static const double MULTI_ACQUIRE_COST = 1.0;
+    static const double MULTI_ACQUIRE_MISS_COST = 2.0;
+    // frames with one fish alone before its area is used to judge the candidates
+    static const int MULTI_AREA_MIN_FRAMES = 20;
+    // Head of a fish: votes for each end of its axis. The tail of a small transparent
+    // fish is a long faint line (often below the threshold) behind the part found, the
+    // head a short part ahead of it: the contrast is averaged along the axis from
+    // TAIL_FROM to TAIL_TO semi-axes from the centre, TAIL_HALF_WIDTH px to each side,
+    // at both ends. The difference of the two means is fully counted from TAIL_Z_FULL
+    // standard errors. (Measured on 2 adult Danionella seen from above, brighter than
+    // the background: the head reaches about 1.2 semi-axes ahead of the centre, the
+    // tail about 3 behind it at about 1 gray level. The bright swim bladder pulls the
+    // mass of the contrast backwards, so the mass is no vote for the head here.)
+    static const double TAIL_FROM = 2.0;
+    static const double TAIL_TO = 4.0;
+    static const int TAIL_HALF_WIDTH = 2;
+    static const double TAIL_Z_FULL = 6.0;
+    static const double MULTI_HEAD_WEIGHT_TAIL = 2.0;
+    // It swims forwards: once it moved MULTI_MOVED_SEMI_AXES within MULTI_MOTION_WINDOW s
+    static const double MULTI_HEAD_WEIGHT_MOTION = 0.7;
+    static const double MULTI_MOVED_SEMI_AXES = 0.5;
+    static const double MULTI_MOTION_WINDOW = 0.1;
+    // A fish does not turn round from one frame to the next: the heading follows the
+    // axis, and turns to the other end only once the running mean of the votes for it
+    // (over about MULTI_FLIP_TIME s) exceeds MULTI_FLIP_THRESHOLD
+    static const double MULTI_FLIP_TIME = 0.1;
+    static const double MULTI_FLIP_THRESHOLD = 0.8;
+    // The model of each fish, built as the fish mask of one fish: its outline (share
+    // of the frames each cell was fish) and its internal features (their contrast;
+    // brighter than the background for these fish), head to the right. Used once
+    // built from this many frames:
+    static const int MULTI_MODEL_MIN_FRAMES = 25;
+    // Head vote of the model: its similarity with the head at either end, fully
+    // counted from this difference of the two
+    static const double MULTI_MODEL_VOTE_FULL = 0.1;
+    static const double MULTI_HEAD_WEIGHT_MODEL = 2.0;
+    // A frame adds to the model of a fish only if no other fish is within this many
+    // of its semi-axes, and its heading agrees with the votes of this frame by at least:
+    static const double MULTI_MODEL_CLEARANCE = 6.0;
+    static const double MULTI_MODEL_MIN_AGREEMENT = 0.5;
+    // Choice of the candidates: a candidate unlike the model of a fish costs it this
+    // much times (1 - similarity)
+    static const double MULTI_MODEL_COST_WEIGHT = 2.0;
+    // iterations of the 2-means split of two fish touching each other
+    static const int MULTI_SPLIT_ITERATIONS = 10;
+
+    // Mean of img on every step-th pixel of every step-th row of box
+    static double gridMean(const cv::Mat& img, cv::Rect box, int step)
+    {
+        double sum = 0.0;
+        long count = 0;
+        for (int y = box.y; y < box.y + box.height; y += step) {
+            const uchar* row = img.ptr<uchar>(y);
+            for (int x = box.x; x < box.x + box.width; x += step) {
+                sum += row[x];
+                count++;
+            }
+        }
+        return count > 0 ? sum / count : 0.0;
+    }
 
     // Without a mask the head is taken from the shape only if the fish is clearly
     // asymmetric along its axis
@@ -226,11 +301,59 @@ namespace bias
         bandTime_.assign(nBands, -1.0);
         nextBand_ = 0;
 
+        // where the brightness of a frame is measured (pulsed light): inside the ROI
+        cv::Rect all(0, 0, imageSize_.width, imageSize_.height);
+        brightnessBox_ = all;
+        if (params_.roiType == FISH_ROI_CIRCLE && params_.roiRadius > 0.0) {
+            int r = cvRound(params_.roiRadius / std::sqrt(2.0)); // the square inside the circle
+            brightnessBox_ = cv::Rect(cvRound(params_.roiCenterX) - r, cvRound(params_.roiCenterY) - r, 2 * r, 2 * r) & all;
+        }
+        else if (params_.roiType == FISH_ROI_RECTANGLE && params_.roiWidth > 0.0 && params_.roiHeight > 0.0) {
+            brightnessBox_ = cv::Rect(cvRound(params_.roiLeft), cvRound(params_.roiTop),
+                    cvRound(params_.roiWidth), cvRound(params_.roiHeight)) & all;
+        }
+        if (brightnessBox_.area() == 0) {
+            brightnessBox_ = all;
+        }
+        bgBrightness_ = gridMean(bgFull_, brightnessBox_, BRIGHTNESS_GRID);
+
         // uploaded by the thread that tracks, with the first frame
         lowerGpu_ = cv::UMat();
         upperGpu_ = cv::UMat();
         openCLFallback_ = false;
         ready_ = true;
+    }
+
+    double FishTracker::frameBrightness(const cv::Mat& frame) const
+    {
+        if (!ready_ || frame.size() != imageSize_ || frame.type() != CV_8UC1 || bgBrightness_ <= 0.0) {
+            return 1.0;
+        }
+        return gridMean(frame, brightnessBox_, BRIGHTNESS_GRID) / bgBrightness_;
+    }
+
+    bool FishTracker::isLit(const cv::Mat& frame) const
+    {
+        return params_.minLitFraction <= 0.0 || frameBrightness(frame) >= params_.minLitFraction;
+    }
+
+    const cv::Mat* FishTracker::litFrame(const cv::Mat& frame)
+    {
+        lastLit_ = true;
+        if (params_.minLitFraction <= 0.0) {
+            return &frame;
+        }
+        double brightness = frameBrightness(frame);
+        if (brightness < params_.minLitFraction) {
+            lastLit_ = false;
+            return nullptr;
+        }
+        if (std::abs(brightness - 1.0) <= BRIGHTNESS_TOLERANCE) {
+            return &frame;
+        }
+        // light that was on for only part of the exposure: as bright as the background
+        frame.convertTo(scaledFrame_, CV_8U, 1.0 / brightness);
+        return &scaledFrame_;
     }
 
     // Images the frames are compared with, for rows row0 to row1 - 1 of the
@@ -315,6 +438,15 @@ namespace bias
     // far less than a gray level.
     void FishTracker::updateBackground(const cv::Mat& frame, double timeStamp, const Candidate* fish)
     {
+        std::vector<const Candidate*> fishes;
+        if (fish != nullptr) {
+            fishes.push_back(fish);
+        }
+        updateBackground(frame, timeStamp, fishes);
+    }
+
+    void FishTracker::updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<const Candidate*>& fishes)
+    {
         if (params_.bgFadeTime <= 0.0 || bandTime_.empty()) {
             return;
         }
@@ -330,24 +462,28 @@ namespace bias
         int row1 = std::min(row0 + bandRows_, imageSize_.height);
         cv::Rect bandRect(0, row0, imageSize_.width, row1 - row0);
 
-        // the part of the band where the fish is keeps its background
-        cv::Rect fishRect;
-        cv::Mat fishBackground;
-        if (fish != nullptr) {
+        // the parts of the band where the fish are keep their background
+        std::vector<cv::Rect> fishRects;
+        std::vector<cv::Mat> fishBackgrounds;
+        for (const Candidate* fish : fishes) {
+            if (fish == nullptr) {
+                continue;
+            }
             int pad = std::max(16, cvRound(0.5 * fish->ellipse.a));
-            fishRect = cv::Rect(cvRound(fish->originX) - pad, cvRound(fish->originY) - pad,
+            cv::Rect fishRect(cvRound(fish->originX) - pad, cvRound(fish->originY) - pad,
                     cvRound(fish->blob.cols * fish->scale) + 2 * pad, cvRound(fish->blob.rows * fish->scale) + 2 * pad);
             fishRect &= bandRect;
             if (fishRect.area() > 0) {
-                fishBackground = bg16_(fishRect).clone();
+                fishRects.push_back(fishRect);
+                fishBackgrounds.push_back(bg16_(fishRect).clone());
             }
         }
         cv::Mat frame16;
         frame(bandRect).convertTo(frame16, CV_16U, 256.0);
         cv::Mat band16 = bg16_(bandRect);
         cv::addWeighted(band16, 1.0 - alpha, frame16, alpha, 0.0, band16);
-        if (!fishBackground.empty()) {
-            fishBackground.copyTo(bg16_(fishRect));
+        for (size_t i = 0; i < fishRects.size(); i++) {
+            fishBackgrounds[i].copyTo(bg16_(fishRects[i]));
         }
         band16.convertTo(bgFull_(bandRect), CV_8U, 1.0 / 256.0);
         rebuildBounds(row0, row1);
@@ -355,6 +491,8 @@ namespace bias
             // the copy on the GPU is stale, upload it again with the next frame
             lowerGpu_ = cv::UMat();
             upperGpu_ = cv::UMat();
+            // and the brightness the frames are compared with (pulsed light) follows
+            bgBrightness_ = gridMean(bgFull_, brightnessBox_, BRIGHTNESS_GRID);
         }
     }
 
@@ -387,6 +525,10 @@ namespace bias
         lastTrackTime_ = 0.0;
         relearnCount_ = 0;
         staticSpots_.clear();
+        fishStates_.clear();
+        multiLogArea_ = 0.0;
+        multiAreaFrames_ = 0;
+        lastLit_ = true;
     }
 
     // Everything learned about the fish, and where it was: it is learned again
@@ -625,6 +767,8 @@ namespace bias
         ell.b = 2.0 * std::sqrt(lambda2) * scale;
         ell.theta = 0.5 * std::atan2(2.0 * mu11, mu20 - mu02);
         ell.area = area * scale * scale;
+        ell.centerX = ell.x; // weightFitByContrast moves x, y to the centre of the contrast
+        ell.centerY = ell.y;
 
         // third moment along the major axis: positive if the blob thins out towards theta
         candidate.skewness = 0.0;
@@ -900,15 +1044,20 @@ namespace bias
     // candidate is.
     void FishTracker::sampleAligned(const Candidate& candidate, double theta, cv::Mat& aligned) const
     {
+        sampleAligned(candidate, theta, maskCellSize_, aligned);
+    }
+
+    void FishTracker::sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const
+    {
         aligned.create(MASK_HEIGHT, MASK_WIDTH, CV_8U);
         const double c = std::cos(theta);
         const double s = std::sin(theta);
         const cv::Mat& blob = candidate.blob;
         for (int v = 0; v < MASK_HEIGHT; v++) {
             uchar* row = aligned.ptr<uchar>(v);
-            double across = (v - MASK_HEIGHT / 2 + 0.5) * maskCellSize_;
+            double across = (v - MASK_HEIGHT / 2 + 0.5) * cellSize;
             for (int u = 0; u < MASK_WIDTH; u++) {
-                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * maskCellSize_;
+                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * cellSize;
                 double px = candidate.ellipse.x + along * c - across * s;
                 double py = candidate.ellipse.y + along * s + across * c;
                 int bx = cvRound((px - candidate.originX) / candidate.scale);
@@ -924,12 +1073,17 @@ namespace bias
     // each cell weighted by how stable it is (unstableCellWeight)
     double FishTracker::maskSimilarity(const cv::Mat& aligned) const
     {
+        return maskSimilarity(aligned, fishMask_);
+    }
+
+    double FishTracker::maskSimilarity(const cv::Mat& aligned, const cv::Mat& mask) const
+    {
         double sumMin = 0.0;
         double sumMax = 0.0;
         const double unstable = std::min(1.0, std::max(0.0, params_.unstableCellWeight));
         for (int v = 0; v < MASK_HEIGHT; v++) {
             const uchar* row = aligned.ptr<uchar>(v);
-            const float* maskRow = fishMask_.ptr<float>(v);
+            const float* maskRow = mask.ptr<float>(v);
             for (int u = 0; u < MASK_WIDTH; u++) {
                 float value = row[u] ? 1.0f : 0.0f;
                 double w = unstable + (1.0 - unstable) * std::abs(2.0 * maskRow[u] - 1.0);
@@ -945,6 +1099,11 @@ namespace bias
     // False without the difference (blob not at full resolution).
     bool FishTracker::sampleAlignedGray(const Candidate& candidate, double theta, cv::Mat& aligned) const
     {
+        return sampleAlignedGray(candidate, theta, maskCellSize_, aligned);
+    }
+
+    bool FishTracker::sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const
+    {
         if (candidate.diff.empty() || candidate.scale != 1.0) {
             return false;
         }
@@ -957,9 +1116,9 @@ namespace bias
         int n = 0;
         for (int v = 0; v < MASK_HEIGHT; v++) {
             float* row = aligned.ptr<float>(v);
-            double across = (v - MASK_HEIGHT / 2 + 0.5) * maskCellSize_;
+            double across = (v - MASK_HEIGHT / 2 + 0.5) * cellSize;
             for (int u = 0; u < MASK_WIDTH; u++) {
-                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * maskCellSize_;
+                double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * cellSize;
                 double px = candidate.ellipse.x + along * c - across * s;
                 double py = candidate.ellipse.y + along * s + across * c;
                 int bx = cvRound(px - candidate.originX);
@@ -983,8 +1142,13 @@ namespace bias
     // cosine of the two, between 0 and 1
     double FishTracker::graySimilarity(const cv::Mat& aligned) const
     {
-        double dot = aligned.dot(grayMask_);
-        double norm = cv::norm(aligned) * cv::norm(grayMask_);
+        return graySimilarity(aligned, grayMask_);
+    }
+
+    double FishTracker::graySimilarity(const cv::Mat& aligned, const cv::Mat& mask)
+    {
+        double dot = aligned.dot(mask);
+        double norm = cv::norm(aligned) * cv::norm(mask);
         return norm > 0.0 ? dot / norm : 0.0;
     }
 
@@ -1264,23 +1428,17 @@ namespace bias
         return false;
     }
 
-    FishEllipse FishTracker::track(const cv::Mat& frame, double timeStamp)
+    // 1. of track(): the foreground mask of a frame in mask_
+    void FishTracker::foreground(const cv::Mat& frame, double& scale, cv::Point& offset, bool& refine)
     {
-        FishEllipse result;
-        result.maskFrames = fishMaskFrames_;
-        if (!ready_ || frame.size() != imageSize_ || frame.type() != CV_8UC1) {
-            return result;
-        }
         const int n = params_.downsampleFactor;
         FishTrackAlgorithm algorithm = params_.algorithm;
         if (n == 1 && algorithm != FISH_ALG_OPENCL) {
             algorithm = FISH_ALG_FULL_RES;
         }
-
-        // 1. foreground mask
-        double scale = n;
-        cv::Point offset(n - 1, n - 1); // centre of a mask pixel in the full image, in half pixels
-        bool refine = params_.refineFullRes;
+        scale = n;
+        offset = cv::Point(n - 1, n - 1); // centre of a mask pixel in the full image, in half pixels
+        refine = params_.refineFullRes;
         if (algorithm == FISH_ALG_OPENCL) {
             if (!compareOpenCL(frame, mask_)) {
                 openCLFallback_ = true;
@@ -1304,6 +1462,27 @@ namespace bias
             compareFull(smallFrame_, lowerSmall_, upperSmall_, params_.fishVsBgMode, mask_);
         }
         maskScale_ = (int)scale;
+    }
+
+    FishEllipse FishTracker::track(const cv::Mat& frameIn, double timeStamp)
+    {
+        FishEllipse result;
+        result.maskFrames = fishMaskFrames_;
+        if (!ready_ || frameIn.size() != imageSize_ || frameIn.type() != CV_8UC1) {
+            return result;
+        }
+        // pulsed light: an unlit frame is not tracked and changes nothing
+        const cv::Mat* lit = litFrame(frameIn);
+        if (lit == nullptr) {
+            return result;
+        }
+        const cv::Mat& frame = *lit;
+
+        // 1. foreground mask
+        double scale;
+        cv::Point offset;
+        bool refine;
+        foreground(frame, scale, offset, refine);
 
         // 2. candidates. The small mask misses the border of the fish, so half the
         // area is enough there if the candidates are fitted at full resolution.
@@ -1651,6 +1830,453 @@ namespace bias
                 result.y += a * (eyesAlongMean_ * s + eyesAcrossMean_ * c);
             }
         }
+        return result;
+    }
+
+    // Several fish
+    // ------------------------------------------------------------------------
+
+    std::vector<FishEllipse> FishTracker::trackAll(const cv::Mat& frame, double timeStamp)
+    {
+        if (params_.numFish <= 1) {
+            return std::vector<FishEllipse>(1, track(frame, timeStamp));
+        }
+        return trackSeveral(frame, timeStamp);
+    }
+
+    // The heading of a fish found at x, y with its axis (either end) and semi-axis a.
+    // Votes for the end axis (> 0) or axis + pi (< 0): the end away from its tail
+    // (tail, from tailVote) and the way it swam over the last MULTI_MOTION_WINDOW. A
+    // fish followed keeps the end nearest to its last heading until the votes for the
+    // other end persist. Updates the history and the running mean of state.
+    double FishTracker::chooseHead(FishState& state, double x, double y, double axis, double a,
+            double tail, double model, double timeStamp, double& agreement) const
+    {
+        const bool followed = state.active && state.haveTheta;
+        if (!state.active) {
+            state.history.clear();
+        }
+        double vote = MULTI_HEAD_WEIGHT_TAIL * tail + MULTI_HEAD_WEIGHT_MODEL * model;
+        if (!state.history.empty()) {
+            const cv::Point3d& then = state.history.front();
+            double dx = x - then.x;
+            double dy = y - then.y;
+            double moved = std::hypot(dx, dy);
+            if (moved > MULTI_MOVED_SEMI_AXES * std::max(1.0, a)) {
+                vote += MULTI_HEAD_WEIGHT_MOTION * (dx * std::cos(axis) + dy * std::sin(axis)) / moved;
+            }
+        }
+        state.history.emplace_back(x, y, timeStamp);
+        while (state.history.size() > 1 && timeStamp - state.history.front().z > MULTI_MOTION_WINDOW) {
+            state.history.pop_front();
+        }
+
+        if (!followed) {
+            state.flipEvidence = 0.0;
+            agreement = std::abs(vote);
+            return std::remainder(vote >= 0.0 ? axis : axis + FISH_PI, 2.0 * FISH_PI);
+        }
+        // the end nearest to the last heading, and the votes against it
+        bool keepAxis = std::cos(state.theta - axis) >= 0.0;
+        double against = keepAxis ? -vote : vote;
+        double dt = std::max(0.0, timeStamp - state.lastTime);
+        double alpha = 1.0 - std::exp(-dt / MULTI_FLIP_TIME);
+        state.flipEvidence += alpha * (against - state.flipEvidence);
+        if (state.flipEvidence > MULTI_FLIP_THRESHOLD) {
+            keepAxis = !keepAxis;
+            state.flipEvidence = 0.0;
+        }
+        agreement = keepAxis ? vote : -vote;
+        return std::remainder(keepAxis ? axis : axis + FISH_PI, 2.0 * FISH_PI);
+    }
+
+    double FishTracker::modelSimilarity(const Candidate& candidate, const FishState& state, double theta) const
+    {
+        if (state.outlineFrames < MULTI_MODEL_MIN_FRAMES || candidate.blob.empty()) {
+            return -1.0;
+        }
+        cv::Mat aligned;
+        sampleAligned(candidate, theta, state.cellSize, aligned);
+        double similarity = maskSimilarity(aligned, state.outline);
+        cv::Mat gray;
+        if (state.featureFrames >= MULTI_MODEL_MIN_FRAMES && sampleAlignedGray(candidate, theta, state.cellSize, gray)) {
+            similarity = 0.5 * (similarity + std::max(0.0, graySimilarity(gray, state.features)));
+        }
+        return similarity;
+    }
+
+    void FishTracker::learnModel(const Candidate& candidate, FishState& state, double theta)
+    {
+        if (candidate.blob.empty()) {
+            return;
+        }
+        if (state.outlineFrames == 0) {
+            state.cellSize = std::max(0.25, MASK_LENGTH_IN_SEMI_AXES * candidate.ellipse.a / MASK_WIDTH);
+            state.outline = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+        }
+        cv::Mat aligned, alignedFloat;
+        sampleAligned(candidate, theta, state.cellSize, aligned);
+        aligned.convertTo(alignedFloat, CV_32F, 1.0 / 255.0);
+        double alpha = 1.0 / std::min(state.outlineFrames + 1, std::max(1, params_.maskAdaptFrames));
+        cv::addWeighted(state.outline, 1.0 - alpha, alignedFloat, alpha, 0.0, state.outline);
+        state.outlineFrames++;
+        cv::Mat gray;
+        if (sampleAlignedGray(candidate, theta, state.cellSize, gray)) {
+            if (state.featureFrames == 0) {
+                state.features = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
+            }
+            double grayAlpha = 1.0 / std::min(state.featureFrames + 1, std::max(1, params_.maskAdaptFrames));
+            cv::addWeighted(state.features, 1.0 - grayAlpha, gray, grayAlpha, 0.0, state.features);
+            state.featureFrames++;
+        }
+    }
+
+    const cv::Mat& FishTracker::getFishOutline(int i) const
+    {
+        static const cv::Mat none;
+        return i >= 0 && i < (int)fishStates_.size() ? fishStates_[i].outline : none;
+    }
+
+    const cv::Mat& FishTracker::getFishFeatures(int i) const
+    {
+        static const cv::Mat none;
+        return i >= 0 && i < (int)fishStates_.size() ? fishStates_[i].features : none;
+    }
+
+    int FishTracker::getFishModelFrames(int i) const
+    {
+        return i >= 0 && i < (int)fishStates_.size() ? fishStates_[i].outlineFrames : 0;
+    }
+
+    double FishTracker::tailVote(const cv::Mat& frame, double cx, double cy, double axis, double a) const
+    {
+        const double c = std::cos(axis);
+        const double s = std::sin(axis);
+        const double from = TAIL_FROM * a;
+        const double to = TAIL_TO * a;
+        double sum[2] = {0.0, 0.0}, sum2[2] = {0.0, 0.0}, count[2] = {0.0, 0.0};
+        for (int end = 0; end < 2; end++) {
+            const double dir = end == 0 ? 1.0 : -1.0;
+            for (double t = from; t <= to; t += 1.0) {
+                for (int w = -TAIL_HALF_WIDTH; w <= TAIL_HALF_WIDTH; w++) {
+                    int x = cvRound(cx + dir * t * c - w * s);
+                    int y = cvRound(cy + dir * t * s + w * c);
+                    if (x < 0 || y < 0 || x >= frame.cols || y >= frame.rows) continue;
+                    if (!roiOutside_.empty() && roiOutside_.at<uchar>(y, x)) continue;
+                    int d = (int)frame.at<uchar>(y, x) - (int)bgFull_.at<uchar>(y, x);
+                    if (params_.fishVsBgMode == FISH_DARKER_THAN_BG) d = -d;
+                    else if (params_.fishVsBgMode == FISH_ANY_DIFFERENCE_BG) d = std::abs(d);
+                    sum[end] += d;
+                    sum2[end] += (double)d * d;
+                    count[end] += 1.0;
+                }
+            }
+        }
+        if (count[0] < 2.0 || count[1] < 2.0) {
+            return 0.0;
+        }
+        double mean[2], var[2];
+        for (int end = 0; end < 2; end++) {
+            mean[end] = sum[end] / count[end];
+            var[end] = std::max(0.0, sum2[end] / count[end] - mean[end] * mean[end]);
+        }
+        double se = std::sqrt(var[0] / count[0] + var[1] / count[1]);
+        // the tail is where the mean is larger: the head is at the other end
+        double z = (mean[1] - mean[0]) / std::max(0.05, se);
+        return std::max(-1.0, std::min(1.0, z / TAIL_Z_FULL));
+    }
+
+    // Two fish touching each other in one candidate: 2-means of its pixels (weighted
+    // by their contrast where it is known), started at where the two fish were. Each
+    // part gets its ellipse (x, y the centre of its mass, centerX, centerY the centre
+    // of its pixels) and the shift of its mass along its axis.
+    void FishTracker::splitCandidate(const Candidate& candidate, const FishState& state0, const FishState& state1,
+            Candidate& part0, Candidate& part1) const
+    {
+        const bool weighted = !candidate.diff.empty() && candidate.diff.size() == candidate.blob.size();
+        std::vector<cv::Point2d> points;
+        std::vector<double> weights;
+        for (int v = 0; v < candidate.blob.rows; v++) {
+            const uchar* b = candidate.blob.ptr<uchar>(v);
+            const uchar* d = weighted ? candidate.diff.ptr<uchar>(v) : nullptr;
+            for (int u = 0; u < candidate.blob.cols; u++) {
+                if (b[u]) {
+                    points.emplace_back(candidate.originX + u * candidate.scale, candidate.originY + v * candidate.scale);
+                    weights.push_back(weighted ? std::max(1.0, (double)d[u]) : 1.0);
+                }
+            }
+        }
+        cv::Point2d means[2] = {cv::Point2d(state0.x, state0.y), cv::Point2d(state1.x, state1.y)};
+        std::vector<int> labels(points.size(), 0);
+        for (int iteration = 0; iteration < MULTI_SPLIT_ITERATIONS; iteration++) {
+            cv::Point2d sum[2];
+            double sumWeight[2] = {0.0, 0.0};
+            for (size_t j = 0; j < points.size(); j++) {
+                cv::Point2d d0 = points[j] - means[0];
+                cv::Point2d d1 = points[j] - means[1];
+                int q = d1.dot(d1) < d0.dot(d0) ? 1 : 0;
+                labels[j] = q;
+                sum[q] += weights[j] * points[j];
+                sumWeight[q] += weights[j];
+            }
+            for (int q = 0; q < 2; q++) {
+                if (sumWeight[q] > 0.0) {
+                    means[q] = sum[q] * (1.0 / sumWeight[q]);
+                }
+            }
+        }
+        Candidate* parts[2] = {&part0, &part1};
+        for (int q = 0; q < 2; q++) {
+            Candidate& part = *parts[q];
+            part = Candidate();
+            double n = 0.0, ux = 0.0, uy = 0.0, sw = 0.0, wx = 0.0, wy = 0.0;
+            for (size_t j = 0; j < points.size(); j++) {
+                if (labels[j] != q) continue;
+                n += 1.0;
+                ux += points[j].x;
+                uy += points[j].y;
+                sw += weights[j];
+                wx += weights[j] * points[j].x;
+                wy += weights[j] * points[j].y;
+            }
+            if (n < 1.0) {
+                continue; // found stays false
+            }
+            ux /= n;
+            uy /= n;
+            double cxx = 0.0, cyy = 0.0, cxy = 0.0;
+            for (size_t j = 0; j < points.size(); j++) {
+                if (labels[j] != q) continue;
+                double dx = points[j].x - ux;
+                double dy = points[j].y - uy;
+                cxx += dx * dx;
+                cyy += dy * dy;
+                cxy += dx * dy;
+            }
+            cxx /= n;
+            cyy /= n;
+            cxy /= n;
+            double common = std::sqrt((cxx - cyy) * (cxx - cyy) + 4.0 * cxy * cxy);
+            double lambda1 = (cxx + cyy + common) / 2.0;
+            double lambda2 = std::max(0.0, (cxx + cyy - common) / 2.0);
+            FishEllipse& ell = part.ellipse;
+            ell.found = true;
+            ell.centerX = ux;
+            ell.centerY = uy;
+            ell.x = wx / sw;
+            ell.y = wy / sw;
+            ell.a = 2.0 * std::sqrt(lambda1);
+            ell.b = 2.0 * std::sqrt(lambda2);
+            ell.theta = 0.5 * std::atan2(2.0 * cxy, cxx - cyy);
+            ell.area = n * candidate.scale * candidate.scale;
+            part.darkShift = ((ell.x - ux) * std::cos(ell.theta) + (ell.y - uy) * std::sin(ell.theta)) / std::max(1.0, ell.a);
+            part.haveDarkShift = weighted;
+            part.contrast = candidate.contrast;
+        }
+    }
+
+    std::vector<FishEllipse> FishTracker::trackSeveral(const cv::Mat& frameIn, double timeStamp)
+    {
+        const int nFish = params_.numFish;
+        std::vector<FishEllipse> result(nFish);
+        if ((int)fishStates_.size() != nFish) {
+            fishStates_.assign(nFish, FishState());
+        }
+        if (!ready_ || frameIn.size() != imageSize_ || frameIn.type() != CV_8UC1) {
+            return result;
+        }
+        // pulsed light: an unlit frame is not tracked and changes nothing
+        const cv::Mat* lit = litFrame(frameIn);
+        if (lit == nullptr) {
+            return result;
+        }
+        const cv::Mat& frame = *lit;
+        for (FishState& state : fishStates_) {
+            if (state.active && timeStamp - state.lastTime > params_.fishLostAfter) {
+                state.active = false;
+            }
+        }
+
+        // 1. foreground and candidates, as for one fish
+        double scale;
+        cv::Point offset;
+        bool refine;
+        foreground(frame, scale, offset, refine);
+        double minAreaMask = std::max(1.0, (refine ? 0.5 : 1.0) * params_.minArea / (scale * scale));
+        std::vector<Candidate> candidates;
+        findCandidates(frame, mask_, scale, offset, minAreaMask, refine, timeStamp, candidates);
+        haveTrackTime_ = true;
+        lastTrackTime_ = timeStamp;
+        const int nCand = (int)candidates.size();
+
+        // 2. how much each candidate is like one fish (its area), and like two fish
+        // touching each other. Until the area of a fish is known every candidate is.
+        const bool areaKnown = multiAreaFrames_ >= MULTI_AREA_MIN_FRAMES;
+        const double fishArea = std::exp(multiLogArea_);
+        std::vector<double> like(nCand, 1.0), likeHalf(nCand, 0.0);
+        std::vector<bool> canSplit(nCand, false);
+        for (int k = 0; k < nCand && areaKnown; k++) {
+            double area = std::max(1.0, candidates[k].ellipse.area);
+            double d = (std::log(area) - multiLogArea_) / params_.areaSigma;
+            like[k] = std::exp(-0.5 * d * d);
+            if (area >= params_.splitAreaFactor * fishArea) {
+                canSplit[k] = true;
+                double dHalf = (std::log(0.5 * area) - multiLogArea_) / params_.areaSigma;
+                likeHalf[k] = std::exp(-0.5 * dHalf * dHalf);
+            }
+        }
+        lastCandidates_.clear();
+        for (int k = 0; k < nCand; k++) {
+            FishEllipse e = candidates[k].ellipse;
+            e.likelihoodFish = like[k];
+            e.likelihood = like[k];
+            lastCandidates_.push_back(e);
+        }
+
+        // 3. the cheapest choice of a candidate (or none) for each fish. A followed fish
+        // only takes a candidate within its reach; a lost fish takes any. Two followed
+        // fish may share a candidate large enough to be two fish.
+        const double INF = std::numeric_limits<double>::infinity();
+        const double unit = std::max(1.0, params_.reachSlack);
+        std::vector<std::vector<double>> costOne(nFish, std::vector<double>(nCand, INF));
+        std::vector<std::vector<double>> costHalf(nFish, std::vector<double>(nCand, INF));
+        // similarity of candidate k with the model of fish i, the head at its axis and at
+        // the other end (-1: not computed, or no model yet)
+        std::vector<std::vector<double>> simKeep(nFish, std::vector<double>(nCand, -1.0));
+        std::vector<std::vector<double>> simFlip(nFish, std::vector<double>(nCand, -1.0));
+        auto modelCost = [&](int i, int k) {
+            simKeep[i][k] = modelSimilarity(candidates[k], fishStates_[i], candidates[k].ellipse.theta);
+            if (simKeep[i][k] < 0.0) {
+                return 0.0;
+            }
+            simFlip[i][k] = modelSimilarity(candidates[k], fishStates_[i], candidates[k].ellipse.theta + FISH_PI);
+            return MULTI_MODEL_COST_WEIGHT * (1.0 - std::max(simKeep[i][k], simFlip[i][k]));
+        };
+        for (int i = 0; i < nFish; i++) {
+            const FishState& state = fishStates_[i];
+            double dt = std::max(0.0, timeStamp - state.lastTime);
+            double reach = params_.maxSpeed > 0.0 ? params_.maxSpeed * dt + params_.reachSlack : INF;
+            for (int k = 0; k < nCand; k++) {
+                const FishEllipse& e = candidates[k].ellipse;
+                if (!state.active) {
+                    costOne[i][k] = MULTI_ACQUIRE_COST - std::log(std::max(1e-9, like[k])) + modelCost(i, k);
+                    continue;
+                }
+                // only candidates within reach are compared with the model (it takes time)
+                double d = std::hypot(e.x - state.x, e.y - state.y);
+                if (d <= reach) {
+                    costOne[i][k] = d / unit - std::log(std::max(1e-9, like[k])) + modelCost(i, k);
+                }
+                if (canSplit[k]) {
+                    // the parts lie up to a semi-axis from the centre of the pair
+                    double dPart = std::max(0.0, d - e.a);
+                    if (dPart <= reach) {
+                        costHalf[i][k] = dPart / unit - std::log(std::max(1e-9, likeHalf[k]));
+                    }
+                }
+            }
+        }
+        std::vector<int> choice(nFish, -1), bestChoice(nFish, -1);
+        std::vector<int> users(nCand, 0);
+        double bestCost = INF;
+        std::function<void(int)> search = [&](int i) {
+            if (i == nFish) {
+                double total = 0.0;
+                for (int f = 0; f < nFish && total < bestCost; f++) {
+                    int k = choice[f];
+                    if (k < 0) {
+                        total += fishStates_[f].active ? MULTI_MISS_COST : MULTI_ACQUIRE_MISS_COST;
+                    }
+                    else {
+                        total += users[k] == 2 ? costHalf[f][k] : costOne[f][k];
+                    }
+                }
+                if (total < bestCost) {
+                    bestCost = total;
+                    bestChoice = choice;
+                }
+                return;
+            }
+            choice[i] = -1;
+            search(i + 1);
+            for (int k = 0; k < nCand; k++) {
+                if (users[k] >= 2 || (users[k] == 1 && !canSplit[k])) continue;
+                if (costOne[i][k] == INF && costHalf[i][k] == INF) continue;
+                users[k]++;
+                choice[i] = k;
+                search(i + 1);
+                users[k]--;
+            }
+            choice[i] = -1;
+        };
+        search(0);
+
+        // 4. a candidate taken by two fish is split between them
+        std::vector<const Candidate*> taken;
+        std::vector<Candidate> parts(nFish);
+        std::vector<bool> isPart(nFish, false);
+        for (int k = 0; k < nCand; k++) {
+            std::vector<int> owners;
+            for (int i = 0; i < nFish; i++) {
+                if (bestChoice[i] == k) owners.push_back(i);
+            }
+            if (owners.empty()) continue;
+            taken.push_back(&candidates[k]);
+            if (owners.size() == 2) {
+                splitCandidate(candidates[k], fishStates_[owners[0]], fishStates_[owners[1]],
+                        parts[owners[0]], parts[owners[1]]);
+                isPart[owners[0]] = true;
+                isPart[owners[1]] = true;
+            }
+        }
+
+        // 5. the fish, their heads, and what one fish is like
+        for (int i = 0; i < nFish; i++) {
+            int k = bestChoice[i];
+            if (k < 0) continue;
+            const Candidate& fish = isPart[i] ? parts[i] : candidates[k];
+            if (!fish.ellipse.found) continue;
+            FishState& state = fishStates_[i];
+            FishEllipse e = fish.ellipse;
+            double axis = e.theta;
+            double tail = tailVote(frame, e.centerX, e.centerY, axis, e.a);
+            double modelVote = 0.0;
+            if (!isPart[i] && simKeep[i][k] >= 0.0 && simFlip[i][k] >= 0.0) {
+                modelVote = std::max(-1.0, std::min(1.0, (simKeep[i][k] - simFlip[i][k]) / MULTI_MODEL_VOTE_FULL));
+            }
+            double agreement = 0.0;
+            e.theta = chooseHead(state, e.x, e.y, axis, e.a, tail, modelVote, timeStamp, agreement);
+            // the model learns from a fish alone (not split, no other fish near) whose
+            // heading the votes of this frame agree with
+            bool alone = !isPart[i];
+            for (int j = 0; j < nFish && alone; j++) {
+                if (j != i && bestChoice[j] >= 0) {
+                    const FishEllipse& other = isPart[j] ? parts[j].ellipse : candidates[bestChoice[j]].ellipse;
+                    alone = std::hypot(other.x - e.x, other.y - e.y) > MULTI_MODEL_CLEARANCE * std::max(1.0, e.a);
+                }
+            }
+            if (alone && agreement >= MULTI_MODEL_MIN_AGREEMENT) {
+                learnModel(fish, state, e.theta);
+            }
+            e.likelihoodFish = isPart[i] ? likeHalf[k] : like[k];
+            e.likelihood = e.likelihoodFish;
+            e.likelihoodMask = 0.0;
+            e.maskFrames = 0;
+            e.found = true;
+            result[i] = e;
+            state.active = true;
+            state.x = e.x;
+            state.y = e.y;
+            state.theta = e.theta;
+            state.haveTheta = true;
+            state.lastTime = timeStamp;
+            if (!isPart[i] && (!areaKnown || like[k] > 0.3)) {
+                double w = 1.0 / std::min(multiAreaFrames_ + 1, std::max(1, params_.maskAdaptFrames));
+                multiLogArea_ += w * (std::log(std::max(1.0, e.area)) - multiLogArea_);
+                multiAreaFrames_++;
+            }
+        }
+        updateBackground(frame, timeStamp, taken);
         return result;
     }
 

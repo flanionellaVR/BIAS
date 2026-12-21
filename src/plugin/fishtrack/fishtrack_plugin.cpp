@@ -178,6 +178,7 @@ namespace bias
         json += QString("\"timestamp\": %1,").arg(result.trackedTime);
         json += QString("\"capture_time\": %1,").arg(result.captureTime, 0, 'f', 6);
         json += QString("\"found\": %1,").arg(ell.found ? "true" : "false");
+        json += QString("\"lit\": %1,").arg(result.lit ? "true" : "false");
         // with an origin: from it, x to the right, y up, so theta turns the other way
         double x = result.haveOrigin ? ell.x - result.originX : ell.x;
         double y = result.haveOrigin ? result.originY - ell.y : ell.y;
@@ -196,6 +197,25 @@ namespace bias
         json += QString("\"likelihood_mask\": %1,").arg(ell.likelihoodMask, 0, 'f', 4);
         json += QString("\"likelihood\": %1,").arg(ell.likelihood, 0, 'f', 4);
         json += QString("\"mask_frames\": %1,").arg(ell.maskFrames);
+        if (result.fishes.size() > 1) {
+            // all fish: the fields above are those of the first
+            int nFound = 0;
+            QStringList fishJson;
+            for (const FishEllipse& fish : result.fishes) {
+                nFound += fish.found ? 1 : 0;
+                auto value = [&](double v, int decimals) {
+                    return fish.found ? QString::number(v, 'f', decimals) : QString("null");
+                };
+                double fx = result.haveOrigin ? fish.x - result.originX : fish.x;
+                double fy = result.haveOrigin ? result.originY - fish.y : fish.y;
+                double ftheta = result.haveOrigin ? -fish.theta : fish.theta;
+                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8}")
+                        .arg(fish.found ? "true" : "false").arg(value(fx, 3)).arg(value(fy, 3)).arg(value(fish.a, 3))
+                        .arg(value(fish.b, 3)).arg(value(ftheta, 5)).arg(value(fish.area, 0)).arg(fish.likelihood, 0, 'f', 4);
+            }
+            json += QString("\"n_found\": %1,").arg(nFound);
+            json += QString("\"fish\": [%1],").arg(fishJson.join(","));
+        }
         json += QString("\"proc_ms\": %1").arg(result.procMs, 0, 'f', 3);
         json += QString("}");
         return json;
@@ -244,6 +264,7 @@ namespace bias
         bgFrames_.clear();
         bgSkip_ = std::max(1, config_.nFramesSkipBgEst);
         lastBgFrame_ = 0;
+        bgMaxMean_ = 0.0;
         tracker_.reset();
         FishTrackConfig config = config_;
         releaseLock();
@@ -456,9 +477,29 @@ namespace bias
         // Only the newest frame is used: the position of the fish is wanted for now,
         // not for every frame, if tracking ever falls behind the camera.
         stats_.framesReceived += frameList.size();
-        stats_.framesSkipped += frameList.size() - 1;
-        batchReceived_ = frameList.size();
-        StampedImage latestFrame = frameList.back();
+        int chosen = frameList.size() - 1;
+        unsigned long counted = frameList.size(); // frames which count: the lit ones
+        if (!config_.computeBgMode && config_.track.minLitFraction > 0.0 && tracker_.isReady()) {
+            // pulsed light: the newest lit frame; unlit frames are neither tracked nor counted
+            chosen = -1;
+            counted = 0;
+            for (int i = 0; i < frameList.size(); i++) {
+                const cv::Mat& image = frameList[i].image;
+                if (image.type() != CV_8UC1 || image.size() != tracker_.getImageSize() || tracker_.isLit(image)) {
+                    counted++;
+                    chosen = i;
+                }
+            }
+            stats_.framesUnlit += frameList.size() - counted;
+            if (chosen < 0) {
+                timeStamp_ = frameList.back().timeStamp;
+                releaseLock();
+                return;
+            }
+        }
+        stats_.framesSkipped += counted - 1;
+        batchReceived_ = counted;
+        StampedImage latestFrame = frameList[chosen];
         frameList.clear();
         if (latestFrame.image.type() != CV_8UC1) {
             if (!warnedFormat_) {
@@ -876,18 +917,32 @@ namespace bias
             const FishTrackParams params = shiftRoi(config_.track, currentImageOffset_);
             drawRoi(preview, params, scale, cv::Scalar(0, 255, 255), 1);
             drawOrigin(preview, config_, scale, cv::Point2d(currentImageOffset_.x, currentImageOffset_.y));
-            FishEllipse ell = result_.ellipse;
-            ell.x -= currentImageOffset_.x;
-            ell.y -= currentImageOffset_.y;
-            ell.centerX -= currentImageOffset_.x;
-            ell.centerY -= currentImageOffset_.y;
-            if (ell.found) {
+            std::vector<FishEllipse> fishes = result_.fishes;
+            if (fishes.empty()) {
+                fishes.push_back(result_.ellipse);
+            }
+            // several fish: the first red, then orange, magenta, cyan, with a line to the head
+            static const cv::Scalar fishColors[] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 128, 255),
+                    cv::Scalar(255, 0, 255), cv::Scalar(255, 255, 0)};
+            for (size_t i = 0; i < fishes.size(); i++) {
+                FishEllipse ell = fishes[i];
+                if (!ell.found) continue;
+                ell.x -= currentImageOffset_.x;
+                ell.y -= currentImageOffset_.y;
+                ell.centerX -= currentImageOffset_.x;
+                ell.centerY -= currentImageOffset_.y;
+                const cv::Scalar& color = fishColors[i % 4];
                 cv::Point centre(cvRound(ell.centerX * scale), cvRound(ell.centerY * scale));
                 cv::Size axes(std::max(1, cvRound(ell.a * scale)), std::max(1, cvRound(ell.b * scale)));
-                cv::ellipse(preview, centre, axes, ell.theta * 180.0 / CV_PI, 0, 360, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
-                // the tracked position: between the eyes
+                cv::ellipse(preview, centre, axes, ell.theta * 180.0 / CV_PI, 0, 360, color, 2, cv::LINE_AA);
+                // the tracked position: between the eyes (one fish) or the centre of its mass
                 cv::Point head(cvRound(ell.x * scale), cvRound(ell.y * scale));
                 cv::drawMarker(preview, head, cv::Scalar(0, 255, 0), cv::MARKER_CROSS, 12, 2);
+                if (fishes.size() > 1) {
+                    cv::Point tip(cvRound((ell.x + 1.5 * ell.a * std::cos(ell.theta)) * scale),
+                            cvRound((ell.y + 1.5 * ell.a * std::sin(ell.theta)) * scale));
+                    cv::line(preview, head, tip, color, 2, cv::LINE_AA);
+                }
             }
             // the inside of the tank (tankLeft ...): beyond it a fish may be a reflection
             if (params.tankWidth > 0.0 && params.tankHeight > 0.0) {
@@ -945,6 +1000,27 @@ namespace bias
             else {
                 lines << QString("position\tnot in this frame");
             }
+            if (result_.fishes.size() > 1 && !showingStill_) {
+                // the other fish (the rows above are the first)
+                int nFound = 0;
+                for (const FishEllipse& fish : result_.fishes) nFound += fish.found ? 1 : 0;
+                lines << QString("fish found now\t%1 of %2").arg(nFound).arg(result_.fishes.size());
+                for (size_t i = 1; i < result_.fishes.size(); i++) {
+                    const FishEllipse& fish = result_.fishes[i];
+                    if (!fish.found) {
+                        lines << QString("fish %1\tnot in this frame").arg(i + 1);
+                    }
+                    else if (result_.haveOrigin) {
+                        double degrees = std::fmod(-fish.theta * 180.0 / CV_PI + 360.0, 360.0);
+                        lines << QString("fish %1\t(%2, %3) from origin, %4 deg").arg(i + 1)
+                                .arg(fish.x - result_.originX, 0, 'f', 0).arg(result_.originY - fish.y, 0, 'f', 0).arg(degrees, 0, 'f', 0);
+                    }
+                    else {
+                        lines << QString("fish %1\t(%2, %3), %4 deg").arg(i + 1).arg(fish.x, 0, 'f', 0)
+                                .arg(fish.y, 0, 'f', 0).arg(fish.theta * 180.0 / CV_PI, 0, 'f', 0);
+                    }
+                }
+            }
             lines << QString("area now\t%1").arg(ell.found && !showingStill_ ? areaText(ell.area) : QString("-"));
             lines << QString("area median\t%1").arg(areaText(quantile(areaHistogram_, 0.5)));
             lines << QString("area 95th percentile\t%1").arg(areaText(quantile(areaHistogram_, 0.95)));
@@ -965,7 +1041,12 @@ namespace bias
                         .arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'));
             }
             lines << QString("received\t%1").arg(stats_.framesReceived);
-            lines << QString("with the fish\t%1\t%2").arg(stats_.framesFound).arg(percent(stats_.framesFound, stats_.framesReceived));
+            if (stats_.framesUnlit > 0) {
+                lines << QString("unlit, not counted\t%1\t%2").arg(stats_.framesUnlit).arg(percent(stats_.framesUnlit, stats_.framesReceived));
+            }
+            unsigned long counted = stats_.framesReceived - stats_.framesUnlit;
+            lines << QString(config_.track.numFish > 1 ? "with all fish\t%1\t%2" : "with the fish\t%1\t%2")
+                    .arg(stats_.framesFound).arg(percent(stats_.framesFound, counted));
             for (double window : {10.0, 60.0}) {
                 unsigned long received = 0, found = 0;
                 for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= window; ++it) {
@@ -1179,6 +1260,10 @@ namespace bias
     {
         acquireLock();
         FishTrackStats stats = stats_;
+        for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= 10.0; ++it) {
+            stats.last10sReceived += it->received;
+            if (it->found) stats.last10sFound++;
+        }
         releaseLock();
         return stats;
     }
@@ -1298,12 +1383,21 @@ namespace bias
         }
         if (canTrack) {
             auto start = std::chrono::steady_clock::now();
-            result.ellipse = tracker_.track(frame.image, frame.timeStamp);
+            if (config_.track.numFish > 1) {
+                result.fishes = tracker_.trackAll(frame.image, frame.timeStamp);
+            }
+            else {
+                result.fishes.assign(1, tracker_.track(frame.image, frame.timeStamp));
+            }
+            result.lit = tracker_.lastFrameLit();
             // positions in pixels of the whole camera image, cropped or not
-            result.ellipse.x += cameraCrop_.x;
-            result.ellipse.y += cameraCrop_.y;
-            result.ellipse.centerX += cameraCrop_.x;
-            result.ellipse.centerY += cameraCrop_.y;
+            for (FishEllipse& fish : result.fishes) {
+                fish.x += cameraCrop_.x;
+                fish.y += cameraCrop_.y;
+                fish.centerX += cameraCrop_.x;
+                fish.centerY += cameraCrop_.y;
+            }
+            result.ellipse = result.fishes.empty() ? FishEllipse() : result.fishes[0];
             result.procMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
         if (canTrack && bgVideoWriter_ && frame.timeStamp >= nextBgVideoTime_) {
@@ -1326,8 +1420,15 @@ namespace bias
             stats_.maxMs = std::max(stats_.maxMs, result.procMs);
             msHistogram_[std::min(msHistogram_.size() - 1, (size_t)std::max(0.0, result.procMs * 100.0))]++;
         }
-        if (result.ellipse.found) {
+        // with several fish a frame counts if all of them were found
+        bool allFound = !result.fishes.empty();
+        for (const FishEllipse& fish : result.fishes) {
+            allFound = allFound && fish.found;
+        }
+        if (allFound) {
             stats_.framesFound++;
+        }
+        if (result.ellipse.found) {
             areaHistogram_[std::min(areaHistogram_.size() - 1, (size_t)std::max(0.0, result.ellipse.area))]++;
             maxArea_ = std::max(maxArea_, result.ellipse.area);
             double dt = result.captureTime - prevFishTime_;
@@ -1350,8 +1451,11 @@ namespace bias
         while (!motion_.empty() && result.captureTime - motion_.front().time > MOTION_PLOT_SECONDS) {
             motion_.pop_front();
         }
-        // for the share of the last 10 s and 60 s; frames skipped count as not found
-        recent_.push_back({frame.timeStamp, batchReceived_, result.ellipse.found});
+        // for the share of the last 10 s and 60 s; frames skipped count as not found,
+        // unlit frames do not count
+        if (result.lit) {
+            recent_.push_back({frame.timeStamp, batchReceived_, allFound});
+        }
         while (!recent_.empty() && frame.timeStamp - recent_.front().time > 60.0) {
             recent_.pop_front();
         }
@@ -1386,6 +1490,14 @@ namespace bias
                 return;
             }
         }
+        if (config_.track.minLitFraction > 0.0) {
+            // pulsed light: only frames about as bright as the brightest so far
+            double mean = cv::mean(frame.image)[0];
+            bgMaxMean_ = std::max(bgMaxMean_, mean);
+            if (mean < config_.track.minLitFraction * bgMaxMean_) {
+                return;
+            }
+        }
         bgFrames_.push_back(frame.image.clone());
         lastBgFrame_ = frame.frameCount;
         if ((int)bgFrames_.size() > MAX_BG_FRAMES) {
@@ -1410,6 +1522,25 @@ namespace bias
         if (frames.empty()) {
             fprintf(stderr, "FishTrack: no frames collected, no background image computed\n");
             return;
+        }
+        if (config_.track.minLitFraction > 0.0) {
+            // pulsed light: drop frames darker than minLitFraction of the brightest (kept
+            // before a brighter one came), and scale the others to its brightness
+            std::vector<double> means;
+            double maxMean = 0.0;
+            for (const cv::Mat& f : frames) {
+                means.push_back(cv::mean(f)[0]);
+                maxMean = std::max(maxMean, means.back());
+            }
+            std::vector<cv::Mat> lit;
+            for (size_t i = 0; i < frames.size(); i++) {
+                if (means[i] >= config_.track.minLitFraction * maxMean && means[i] > 0.0) {
+                    cv::Mat scaled;
+                    frames[i].convertTo(scaled, CV_8U, maxMean / means[i]);
+                    lit.push_back(scaled);
+                }
+            }
+            frames.swap(lit);
         }
         printf("FishTrack: computing background image from %d frames\n", (int)frames.size());
         fflush(stdout);
@@ -1519,6 +1650,11 @@ namespace bias
         json += QString("\"frames_processed\": %1,").arg(stats.framesProcessed);
         json += QString("\"frames_skipped\": %1,").arg(stats.framesSkipped);
         json += QString("\"frames_found\": %1,").arg(stats.framesFound);
+        json += QString("\"frames_unlit\": %1,").arg(stats.framesUnlit);
+        json += QString("\"last_10s_received\": %1,").arg(stats.last10sReceived);
+        json += QString("\"last_10s_found\": %1,").arg(stats.last10sFound);
+        json += QString("\"last_10s_share\": %1,").arg(stats.last10sReceived > 0
+                ? (double)stats.last10sFound / stats.last10sReceived : 0.0, 0, 'f', 4);
         json += QString("\"mean_ms\": %1,").arg(stats.framesProcessed > 0 ? stats.sumMs / stats.framesProcessed : 0.0, 0, 'f', 3);
         json += QString("\"max_ms\": %1,").arg(stats.maxMs, 0, 'f', 3);
         json += QString("\"algorithm\": \"%1\",").arg(algorithm);

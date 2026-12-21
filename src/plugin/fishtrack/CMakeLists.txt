@@ -48,4 +48,7 @@ qt5_use_modules(fishtrack_plugin Core Widgets Gui)
 if (with_tests)
     add_executable(test_fish_tracker test_fish_tracker.cpp fish_tracker.cpp)
     target_link_libraries(test_fish_tracker ${OpenCV_LIBS})
+    # The tracker on a recorded video: share of frames with all fish, per 10 s
+    add_executable(test_fishtrack_video test_fishtrack_video.cpp fish_tracker.cpp)
+    target_link_libraries(test_fishtrack_video ${OpenCV_LIBS})
 endif()
