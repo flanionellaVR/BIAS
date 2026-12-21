@@ -196,6 +196,15 @@ namespace bias
     {
     }
 
+    void BiasPlugin::setPreviewMouse(QPointF imagePos, bool inside, bool leftDown)
+    {
+    }
+
+    bool BiasPlugin::wantsIdlePreview()
+    {
+        return false;
+    }
+
     QWidget* BiasPlugin::getPreviewPanel()
     {
         return nullptr;

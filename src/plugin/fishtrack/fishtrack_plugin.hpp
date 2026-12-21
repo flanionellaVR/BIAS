@@ -2,6 +2,7 @@
 #define FISHTRACK_PLUGIN_HPP
 
 #include "bias_plugin.hpp"
+#include "fish_simulator.hpp"
 #include "fish_tracker.hpp"
 #include "fishtrack_config.hpp"
 #include "lockable.hpp"
@@ -12,8 +13,11 @@
 #include <QImage>
 #include <QPointer>
 #include <QStringList>
+#include <atomic>
+#include <chrono>
 #include <deque>
 #include <memory>
+#include <string>
 #include <vector>
 
 class QCheckBox;
@@ -58,6 +62,10 @@ namespace bias
         // pixels of the whole camera image; without one the file has camera pixels
         bool haveOrigin = false;
         double originX = 0.0, originY = 0.0;
+        // a simulated fish was in the frame: where it was (pixels of the whole camera image,
+        // theta as FishEllipse::theta), for comparison with what was tracked
+        bool simulated = false;
+        double simX = 0.0, simY = 0.0, simTheta = 0.0;
     };
 
     QString fishTrackResultToJson(const FishTrackResult& result);
@@ -110,6 +118,13 @@ namespace bias
             virtual void showStillImage(const cv::Mat& image);
             virtual bool getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize);
             virtual QWidget* getPreviewPanel();
+            virtual void setPreviewMouse(QPointF imagePos, bool inside, bool leftDown);
+            virtual bool wantsIdlePreview() { return simActive_; }
+
+            // The simulated fish: Real fish, Mouse follow or Simulate (see fish_simulator.hpp). The
+            // mode is not part of the configuration and is "Real fish" at every start.
+            void setSimMode(FishSimMode mode);
+            FishSimMode getSimMode();
 
             RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
             FishTrackStats getStats();
@@ -190,6 +205,23 @@ namespace bias
 
             std::shared_ptr<LockableDeque<FishTrackResult>> trackDequePtr_;
 
+            // The simulated fish (see fish_simulator.hpp). Under the plugin lock, except where noted.
+            FishSimulator sim_;
+            std::atomic<bool> simActive_{false}; // sim_ is not off (readable without the lock)
+            std::string simLoadedPath_;        // the library sim_ holds
+            QString simStatus_;                // what the panel says about it (problems)
+            FishSimTruth simTruth_;            // of the frame being tracked
+            QTimer *simTimer_ = nullptr;       // synthetic frames while no camera is capturing
+            std::chrono::steady_clock::time_point lastCameraFrame_;
+            std::chrono::steady_clock::time_point simClockStart_;
+            unsigned long simFrame_ = 0;
+            cv::Mat simBase_, simCanvas_;      // synthetic frames: the background, and the frame with the fish in it
+            cv::Rect simDirty_;                // where the fish is in simCanvas_
+            const uchar *simCanvasSource_ = nullptr; // pixels of bgImage_ simBase_ was made from
+            void showSimSource(int source, const QString& status);
+            bool ensureSimLibrary();         // loads the library if needed; false: not usable, simStatus_ says why
+            cv::Rect2d simArena() const;       // the tank, else the ROI, else the whole background; background pixels
+            void processFramesImpl(QList<StampedImage> frameList, bool synthetic);
             void trackFrame(const StampedImage& frame);
             void collectBackgroundFrame(const StampedImage& frame);
             void finishComputeBgMode();
@@ -242,6 +274,8 @@ namespace bias
             QCheckBox *showForegroundCheckBox_;
             QLineEdit *trackFilePathLineEdit_;
             QPushButton *trackFilePathButton_;
+            QLineEdit *simLibraryLineEdit_;
+            QPushButton *simLibraryButton_;
             QLabel *statsLabel_;
             QLabel *bgPreviewLabel_;
             QPixmap bgPreviewPixmap_; // background image with the ROI, before it is scaled to the label
@@ -282,6 +316,8 @@ namespace bias
             void loadBgPushButtonClicked();
             void bgImageFilePathButtonClicked();
             void trackFilePathButtonClicked();
+            void simLibraryButtonClicked();
+            void simTimerTick();
             void uiSelectionChanged();
             void autoFitRoiButtonClicked();
             void roiValuesChanged();

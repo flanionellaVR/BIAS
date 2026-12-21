@@ -330,6 +330,17 @@ Only while the camera is cropped: the crop size and its place in the background 
 
 In "Compute Background Image" mode the panel shows the number of frames collected. Without a background image it says "No background image".
 
+## Simulated fish
+
+To test tracking, the closed loop or the track file without a fish, the panel next to the plugin preview has three radio buttons: **Real fish** (the default at every start), **Mouse follow** and **Simulate**. A simulated fish, made from recorded fish, is put into the frames the tracker gets, so everything after the tracker sees it like a real one.
+
+- **Mouse follow:** hold the left mouse button over the video of the plugin preview, and the fish swims towards the mouse (at most 100 mm/s) and rests when it is there or when the button is released.
+- **Simulate:** the fish swims by itself, in bouts like the recorded ones (rate, distance, turns, rests), and turns away from the walls of the tank.
+- **Needs** a sprite library (`fish_sprites.bin`, made by `tools/fish_sprites` from recordings; see its README): next to the program, or its file in the settings dialog ("Fish sprites"), or `simLibraryPath` in the JSON. The tank rectangle (`tankLeft` ...) gives the walls, and `simMmPerPixel` (default 0.1356) the size of a pixel. Without a capture the fish is put on the background image and the preview runs by itself (`simFps`, default 60); while the camera captures it is put into the camera frames.
+- **In the track file:** entries with a simulated fish have `"simulated": true` and the true position, `sim_x`, `sim_y`, `sim_theta`. The panel shows the distance between tracked and true position.
+- **Commands:** `set-sim-mode` with `"mode": "real"`, `"mouse"` or `"simulate"`; `set-sim-mouse` with `x`, `y` (pixels of the background image) and `down`, in place of the mouse; `get-sim-state`.
+- A fish that appears in another place (when a mode is switched it starts in the middle of the tank) is a jump for the tracker, and a lost fish is only picked up again when it moves.
+
 ## HTTP commands
 
 Send commands with `plugin-cmd` (see [ext_control_http_cmds.md](ext_control_http_cmds.md)). The plugin name is `FishTrack`.
@@ -344,6 +355,7 @@ http://localhost:5010/?plugin-cmd={"plugin":"FishTrack","cmd":"get-stats"}
 | `pop-back-track` | The newest tracked frame, and removes it. |
 | `get-last-clear-track` | The newest tracked frame, and empties the queue. |
 | `get-arena-params` | The ROI as a track entry: circle: `x`, `y` the centre, `a` = `b` the radius; rectangle: `x`, `y` the centre, `a` and `b` half the width and height. In pixels of the background image (never from the origin). `found` is false without a ROI. |
+| `set-sim-mode`, `set-sim-mouse`, `get-sim-state` | The simulated fish, see [Simulated fish](#simulated-fish). Value: `{"mode", "sprites", "status", "x", "y", "theta", "speed_mm_s"}`. |
 | `get-stats` | `{"frames_received", "frames_processed", "frames_skipped", "frames_found", "mean_ms", "max_ms", "algorithm", "opencl_fallback"}` since the start of the capture. |
 
 The queue holds up to `maxTrackQueueLength` frames. With an empty queue the track commands fail with "Track queue empty". The track commands have the names and meaning of the FlyTrack plugin's commands.

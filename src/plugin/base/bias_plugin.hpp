@@ -77,6 +77,13 @@ namespace bias
             // getCurrentImage; cameraPos the centre pixel in the whole camera image,
             // videoSize the part of that image that is the video. False: no zoom there.
             virtual bool getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize);
+            // The mouse over the plugin preview, for plugins that use it: imagePos in pixels of
+            // the preview image (as in getPreviewZoom), whether it is over the video, and whether
+            // the left button is held. Called in the GUI thread on every mouse move and click.
+            virtual void setPreviewMouse(QPointF imagePos, bool inside, bool leftDown);
+            // True if the plugin makes images for its preview without a capture (then
+            // getCurrentImage is called while the camera is not capturing)
+            virtual bool wantsIdlePreview();
             // A widget with information to show next to the plugin preview image, as Qt
             // elements and not drawn into the image, so that it is not rotated or flipped
             // with the image. The plugin owns it and updates it in getCurrentImage (GUI
