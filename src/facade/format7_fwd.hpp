@@ -3,8 +3,8 @@
 
 namespace bias
 {
-    class Format7Settings;
-    class Format7Info;
+    struct Format7Settings;
+    struct Format7Info;
 }
 
 #endif // #ifndef BIAS_FORMAT7_FWD_HPP

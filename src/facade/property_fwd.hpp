@@ -8,8 +8,8 @@
 
 namespace bias
 {
-    class Property;
-    class PropertyInfo;
+    struct Property;
+    struct PropertyInfo;
 
     typedef std::list<Property> PropertyList;
     typedef std::set<Property> PropertySet;
