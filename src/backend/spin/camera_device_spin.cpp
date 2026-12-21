@@ -779,16 +779,22 @@ namespace bias {
         spinPixelFormatEnums pixelFormat_spin = convertPixelFormat_to_spin(settings.pixelFormat);
         pixelFormatNode.setEntryByValue(pixelFormat_spin);
 
+        // The offsets go to 0 first: offset + size may never exceed the sensor, so a
+        // larger image at a smaller offset (as when a crop is undone) could not be set
+        // while the old offset is still there; the camera would keep the old size.
+        IntegerNode_spin offsetXNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("OffsetX");
+        offsetXNode.setValue(int64_t(0));
+
+        IntegerNode_spin offsetYNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("OffsetY");
+        offsetYNode.setValue(int64_t(0));
+
         IntegerNode_spin widthNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("Width");
         widthNode.setValue(int64_t(settings.width));
 
         IntegerNode_spin heightNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("Height");
         heightNode.setValue(int64_t(settings.height));
 
-        IntegerNode_spin offsetXNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("OffsetX");
         offsetXNode.setValue(int64_t(settings.offsetX));
-
-        IntegerNode_spin offsetYNode = nodeMapCamera_.getNodeByName<IntegerNode_spin>("OffsetY");
         offsetYNode.setValue(int64_t(settings.offsetY));
 
         //std::cout << __PRETTY_FUNCTION__ << std::endl;
