@@ -47,5 +47,10 @@ BIAS support to different backends for accessing the cameras
 
 - Point Grey’s FlyCapture2 http://www.ptgrey.com/flycapture-sdk
 - libdc1394 http://damien.douxchamps.net/ieee1394/libdc1394/
+- LUCID Vision Labs' Arena SDK, see [LUCID cameras (Arena SDK backend)](arena_camera_backend.md)
 
 Note, BIAS can only use one backend at a time and the software must be compiled for use with the backend.
+
+## Developer documentation
+
+- [Arena SDK backend](dev/arena_backend.md)
