@@ -66,8 +66,8 @@ Plugin settings plus a `FishTrackParams track` member. `toMap()` and `fromMap()`
 | `finishComputeBgMode()` | GUI | Median of the kept frames, saves it (asks for a file if none is set), sets it as the background. |
 | `applyConfig(config, reloadBackground)` | GUI | Reads the background image if its path changed (or always with `reloadBackground`), sets `config_`, `setDefaultRoi()`, `setTrackerBackground()`, updates the dialog. |
 | `setTrackerBackground()` | caller's | Gives the tracker the background (or its `cameraCrop_` part) and the parameters with the ROI shifted by the crop offset (`shiftRoi`). |
-| `getCurrentImage()` | GUI | Builds the plugin preview: reduced frame, overlays, side panel. Stores `previewFrame_` and friends for `getPreviewZoom`. |
-| `addSidePanel()`, `drawSpeedPlot()`, `drawDirectionRose()` | GUI | The side panel. |
+| `getCurrentImage()` | GUI | Builds the plugin preview: reduced frame, overlays; updates the side panel widget (`FishPanel`). Stores `previewFrame_` and friends for `getPreviewZoom`. |
+| `getPreviewPanel()`, `makePanelData()`, `FishPanel` | GUI | The side panel: Qt widgets beside the image (generic hook `BiasPlugin::getPreviewPanel`), so it is not rotated or flipped with the video. `makePanelData` copies what it shows under the plugin lock. |
 | `runCmdFromMap(cmdMap, ...)` | HTTP | `pop-front-track`, `pop-back-track`, `get-last-clear-track`, `get-arena-params`, `get-stats`. |
 | `getConfigAsMap()`, `setConfigFromMap()`, `setConfigFromJson()` | GUI/HTTP | Configuration in and out. `setConfigFromMap` rejects the whole map if a key is invalid. |
 | `getLogFileFullPath()` | GUI | `trackFilePath` if set, else the BIAS default (video file name + `_fishtrack` + `.json`). |

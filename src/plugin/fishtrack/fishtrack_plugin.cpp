@@ -11,7 +11,10 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontMetrics>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QPolygonF>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QApplication>
@@ -480,9 +483,9 @@ namespace bias
     }
 
     // The camera pixels around imagePos (pixels of the image from getCurrentImage), size x
-    // size, black beyond the frame; false over the side panel or without a frame.
+    // size, black beyond the frame; false outside of the image or without a frame.
     // cameraPos: the pixel at the centre, in the whole camera image. videoSize: the part
-    // of the preview image that is the video.
+    // of the preview image that is the video (all of it; the panel is a widget beside it).
     bool FishTrackPlugin::getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize)
     {
         acquireLock();
@@ -503,6 +506,323 @@ namespace bias
         releaseLock();
         return ok;
     }
+
+    // The panel beside the preview image: Qt widgets, so that it is not rotated or
+    // flipped with the video. A heading and an image for the mask and the live fish and
+    // a plot of the speed, a rose of the directions next to them, and the lines of text
+    // below.
+    namespace
+    {
+        const QColor PANEL_BG(40, 40, 40);
+        const QColor PLOT_BG(25, 25, 25);
+        const QColor PANEL_FRAME(90, 90, 90);
+        const QColor HEADING_COLOUR(255, 255, 0);
+        const QColor TEXT_COLOUR(230, 230, 230);
+        const QColor GREEN(0, 255, 0);
+
+        // an image at a fixed size with a frame
+        class InsetView : public QWidget
+        {
+            public:
+                InsetView(QSize size, QWidget *parent) : QWidget(parent) { setFixedSize(size); }
+                void setImage(const QImage& image) { image_ = image; update(); }
+            protected:
+                void paintEvent(QPaintEvent *) override
+                {
+                    QPainter painter(this);
+                    painter.fillRect(rect(), PANEL_BG);
+                    if (!image_.isNull()) {
+                        painter.drawImage(rect(), image_);
+                    }
+                    painter.setPen(HEADING_COLOUR);
+                    painter.drawRect(rect().adjusted(0, 0, -1, -1));
+                }
+            private:
+                QImage image_;
+        };
+
+        // The speed of the fish over the last plotSeconds, now at the right: per column of
+        // pixels the median (line) and the maximum (faint) of the frames in it. The scale
+        // goes to the 99th percentile of the speeds shown.
+        class SpeedPlot : public QWidget
+        {
+            public:
+                SpeedPlot(QSize size, QWidget *parent) : QWidget(parent) { setFixedSize(size); }
+                void setData(const std::vector<FishMotionSample>& motion, double plotSeconds)
+                {
+                    motion_ = motion;
+                    plotSeconds_ = plotSeconds;
+                    update();
+                }
+            protected:
+                void paintEvent(QPaintEvent *) override
+                {
+                    QPainter painter(this);
+                    painter.fillRect(rect(), PANEL_BG);
+                    // the y axis with its labels takes the left, the plot the rest
+                    QFont axisFont = font();
+                    axisFont.setPixelSize(11);
+                    painter.setFont(axisFont);
+                    const QFontMetrics metrics(axisFont);
+                    const QColor axisColour(200, 200, 200);
+                    const int axisWidth = metrics.horizontalAdvance("00000") + 6;
+                    const QRect outer = rect();
+                    const QRect place(axisWidth, 0, std::max(1, outer.width() - axisWidth), outer.height());
+                    painter.fillRect(place, PLOT_BG);
+                    painter.setPen(PANEL_FRAME);
+                    painter.drawRect(place.adjusted(0, 0, -1, -1));
+                    if (motion_.empty()) {
+                        return;
+                    }
+                    const double secondsPerColumn = plotSeconds_ / std::max(1, place.width());
+                    const long long nowBin = (long long)std::floor(motion_.back().time / secondsPerColumn);
+                    std::vector<std::vector<float>> columns(place.width());
+                    std::vector<float> all;
+                    // smoothed: the mean over a sliding window of the last SMOOTH frames with a speed
+                    const size_t SMOOTH = 10;
+                    std::deque<float> window;
+                    double windowSum = 0.0;
+                    for (const FishMotionSample& m : motion_) {
+                        if (m.speed < 0.0f) continue;
+                        window.push_back(m.speed);
+                        windowSum += m.speed;
+                        if (window.size() > SMOOTH) {
+                            windowSum -= window.front();
+                            window.pop_front();
+                        }
+                        float smoothed = (float)(windowSum / window.size());
+                        // Columns are fixed spans of time (not offsets from now), so a frame stays in its
+                        // column and the plot moves by whole columns: old values do not change.
+                        long long bin = (long long)std::floor(m.time / secondsPerColumn);
+                        int column = place.width() - 1 - (int)(nowBin - bin);
+                        if (column < 0 || column >= place.width()) continue;
+                        columns[column].push_back(smoothed);
+                        all.push_back(smoothed);
+                    }
+                    if (all.empty()) {
+                        return;
+                    }
+                    size_t k = std::min(all.size() - 1, (size_t)(0.99 * all.size()));
+                    std::nth_element(all.begin(), all.begin() + k, all.end());
+                    // the scale in steps of 1, 2, 5 times a power of 10, so it changes rarely
+                    double top = std::max(10.0, (double)all[k]);
+                    double step = std::pow(10.0, std::floor(std::log10(top)));
+                    top = top <= step ? step : top <= 2.0 * step ? 2.0 * step : top <= 5.0 * step ? 5.0 * step : 10.0 * step;
+                    auto yFor = [&](double v) { return place.y() + place.height() - 1 - (int)std::min(place.height() - 1.0, v / top * (place.height() - 1)); };
+                    // y axis: 0, half and the top of the scale (px/s), right-aligned next to the plot
+                    for (double v : {0.0, top / 2.0, top}) {
+                        QString label = QString::number(v, 'f', 0);
+                        int textHeight = metrics.ascent();
+                        int yv = yFor(v);
+                        int ty = std::min(outer.bottom(), std::max(outer.y() + textHeight, yv + textHeight / 2));
+                        painter.setPen(axisColour);
+                        painter.drawText(place.x() - 4 - metrics.horizontalAdvance(label), ty, label);
+                        painter.drawLine(place.x() - 3, yv, place.x(), yv);
+                        // a thin grid line across the plot, under the curve
+                        painter.setPen(QColor(60, 60, 60));
+                        painter.drawLine(place.x() + 1, yv, place.x() + place.width() - 2, yv);
+                    }
+                    // x axis: a tick every 30 s of capture time, longer at every minute; they move with the plot
+                    painter.setPen(axisColour);
+                    const long long firstTick = (long long)std::ceil((nowBin - place.width() + 1) * secondsPerColumn / 30.0);
+                    for (long long tick = std::max(0ll, firstTick); tick * 30.0 <= (nowBin + 1) * secondsPerColumn; tick++) {
+                        int column = place.width() - 1 - (int)(nowBin - (long long)std::floor(tick * 30.0 / secondsPerColumn));
+                        if (column < 0 || column >= place.width()) continue;
+                        int length = tick % 2 == 0 ? std::max(6, place.height() / 6) : std::max(3, place.height() / 14);
+                        int bottom = place.y() + place.height() - 1;
+                        painter.drawLine(place.x() + column, bottom, place.x() + column, bottom - length);
+                    }
+                    bool haveLast = false;
+                    QPointF last;
+                    for (int c = 0; c < place.width(); c++) {
+                        std::vector<float>& v = columns[c];
+                        if (v.empty()) { haveLast = false; continue; }
+                        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                        float median = v[v.size() / 2];
+                        float max = *std::max_element(v.begin(), v.end());
+                        painter.setRenderHint(QPainter::Antialiasing, false);
+                        painter.setPen(QColor(70, 110, 70));
+                        painter.drawLine(place.x() + c, yFor(median), place.x() + c, yFor(max));
+                        QPointF p(place.x() + c + 0.5, yFor(median) + 0.5);
+                        painter.setRenderHint(QPainter::Antialiasing, true);
+                        painter.setPen(GREEN);
+                        if (haveLast) painter.drawLine(last, p);
+                        else painter.drawPoint(p);
+                        last = p;
+                        haveLast = true;
+                    }
+                }
+            private:
+                std::vector<FishMotionSample> motion_;
+                double plotSeconds_ = 300.0;
+        };
+
+        // A rose of the directions the head pointed to over the last plotSeconds, in 36
+        // sectors of 10 deg, as in the image (0 deg to the right, y down); the radius of a
+        // sector goes with the square root of its share, so the area does. The current
+        // direction is a line.
+        class DirectionRose : public QWidget
+        {
+            public:
+                DirectionRose(QWidget *parent) : QWidget(parent) { setMinimumSize(230, 230); }
+                void setData(const std::vector<FishMotionSample>& motion)
+                {
+                    motion_ = motion;
+                    update();
+                }
+            protected:
+                void paintEvent(QPaintEvent *) override
+                {
+                    const int sectors = 36;
+                    QPainter painter(this);
+                    painter.fillRect(rect(), PLOT_BG);
+                    painter.setPen(PANEL_FRAME);
+                    painter.drawRect(rect().adjusted(0, 0, -1, -1));
+                    painter.setRenderHint(QPainter::Antialiasing, true);
+                    const QPointF centre(width() / 2.0, height() / 2.0);
+                    const double radius = std::min(width(), height()) / 2.0 - 4.0;
+                    painter.setPen(QColor(70, 70, 70));
+                    painter.drawEllipse(centre, radius, radius);
+                    painter.setPen(QColor(55, 55, 55));
+                    painter.drawEllipse(centre, radius / 2, radius / 2);
+                    std::vector<int> counts(sectors, 0);
+                    for (const FishMotionSample& m : motion_) {
+                        if (!m.found) continue;
+                        double a = std::fmod(m.theta + 2.0 * CV_PI, 2.0 * CV_PI);
+                        counts[std::min(sectors - 1, (int)(a / (2.0 * CV_PI) * sectors))]++;
+                    }
+                    int most = *std::max_element(counts.begin(), counts.end());
+                    if (most == 0 || motion_.empty()) {
+                        return;
+                    }
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(QColor(60, 140, 200));
+                    for (int i = 0; i < sectors; i++) {
+                        if (counts[i] == 0) continue;
+                        double r = radius * std::sqrt((double)counts[i] / most);
+                        QPolygonF sector;
+                        sector << centre;
+                        for (int s = 0; s <= 4; s++) {
+                            double a = (i + s / 4.0) * 2.0 * CV_PI / sectors;
+                            sector << QPointF(centre.x() + r * std::cos(a), centre.y() + r * std::sin(a));
+                        }
+                        painter.drawPolygon(sector);
+                    }
+                    const FishMotionSample& last = motion_.back();
+                    if (last.found) {
+                        painter.setPen(QPen(GREEN, 2));
+                        painter.drawLine(centre, QPointF(centre.x() + radius * std::cos(last.theta), centre.y() + radius * std::sin(last.theta)));
+                    }
+                }
+            private:
+                std::vector<FishMotionSample> motion_;
+        };
+
+        QLabel* makeHeadingLabel(const QString& text, QWidget *parent)
+        {
+            QLabel *label = new QLabel(text, parent);
+            label->setStyleSheet("color: #ffff00;");
+            return label;
+        }
+    }
+
+    class FishPanel : public QWidget
+    {
+        public:
+            FishPanel() : QWidget(nullptr)
+            {
+                const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
+                const QSize insetSize(cols * 2, rows * 2);
+                setAutoFillBackground(true);
+                QPalette palette = this->palette();
+                palette.setColor(QPalette::Window, PANEL_BG);
+                setPalette(palette);
+
+                plotsPtr_ = new QWidget(this);
+                QGridLayout *grid = new QGridLayout(plotsPtr_);
+                grid->setContentsMargins(0, 0, 0, 0);
+                maskLabelPtr_ = makeHeadingLabel("fish mask", plotsPtr_);
+                fishLabelPtr_ = makeHeadingLabel("live fish", plotsPtr_);
+                maskPtr_ = new InsetView(insetSize, plotsPtr_);
+                fishPtr_ = new InsetView(insetSize, plotsPtr_);
+                speedPtr_ = new SpeedPlot(insetSize, plotsPtr_);
+                rosePtr_ = new DirectionRose(plotsPtr_);
+                grid->addWidget(maskLabelPtr_, 0, 0);
+                grid->addWidget(maskPtr_, 1, 0);
+                grid->addWidget(fishLabelPtr_, 2, 0);
+                grid->addWidget(fishPtr_, 3, 0);
+                grid->addWidget(makeHeadingLabel("speed, last 5 min", plotsPtr_), 4, 0);
+                grid->addWidget(speedPtr_, 5, 0);
+                grid->addWidget(makeHeadingLabel("direction, last 5 min", plotsPtr_), 0, 1);
+                grid->addWidget(rosePtr_, 1, 1, 5, 1);
+
+                textPtr_ = new QLabel(this);
+                textPtr_->setTextFormat(Qt::RichText);
+                textPtr_->setStyleSheet("color: #e6e6e6;");
+                textPtr_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
+                QVBoxLayout *layout = new QVBoxLayout(this);
+                layout->setContentsMargins(8, 8, 8, 8);
+                layout->addWidget(plotsPtr_);
+                layout->addWidget(textPtr_);
+                layout->addStretch(1);
+                setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+            }
+
+            void setData(const FishPanelData& data)
+            {
+                plotsPtr_->setVisible(data.plots);
+                if (data.plots) {
+                    maskLabelPtr_->setText(data.maskLabel);
+                    fishLabelPtr_->setText(data.fishLabel);
+                    maskPtr_->setImage(data.mask);
+                    fishPtr_->setImage(data.fish);
+                    speedPtr_->setData(data.motion, data.plotSeconds);
+                    rosePtr_->setData(data.motion);
+                }
+                if (data.lines != lines_) {
+                    lines_ = data.lines;
+                    textPtr_->setText(linesToHtml(lines_));
+                }
+            }
+
+        private:
+            // A line without a tab is a heading; one with tabs a row in columns, indented
+            // under the heading.
+            static QString linesToHtml(const QStringList& lines)
+            {
+                auto cell = [](QString text) { return text.toHtmlEscaped().replace(' ', "&nbsp;"); };
+                QString html("<table cellspacing=\"0\" cellpadding=\"0\">");
+                int columns = 1;
+                for (const QString& line : lines) {
+                    columns = std::max(columns, (int)line.split('\t').size());
+                }
+                bool first = true;
+                for (const QString& line : lines) {
+                    QStringList parts = line.split('\t');
+                    if (parts.size() == 1) {
+                        html += QString("<tr><td colspan=\"%1\" style=\"padding-top: %2px;\"><font color=\"#ffff00\">%3</font></td></tr>")
+                                .arg(columns).arg(first ? 0 : 7).arg(cell(line));
+                    }
+                    else {
+                        html += "<tr>";
+                        for (int i = 0; i < columns; i++) {
+                            html += QString("<td style=\"padding-left: 16px;\">%1</td>").arg(i < parts.size() ? cell(parts[i]) : QString());
+                        }
+                        html += "</tr>";
+                    }
+                    first = false;
+                }
+                return html + "</table>";
+            }
+
+            QWidget *plotsPtr_;
+            QLabel *maskLabelPtr_, *fishLabelPtr_, *textPtr_;
+            InsetView *maskPtr_, *fishPtr_;
+            SpeedPlot *speedPtr_;
+            DirectionRose *rosePtr_;
+            QStringList lines_;
+    };
 
     // Image for the "Plugin Preview" tab. The frame is reduced before anything is
     // drawn, the GUI thread never handles a full size image.
@@ -653,241 +973,69 @@ namespace bias
         previewFrameOffset_ = currentImageOffset_;
         previewScale_ = scale;
         previewVideoSize_ = preview.size();
-        preview = addSidePanel(preview, lines);
+        // the panel beside the image (getPreviewPanel); getCurrentImage is in the GUI thread
+        FishPanelData panelData = makePanelData(lines);
 
         lastFramePreviewed_ = (long long)frameCount_;
         releaseLock();
+        static_cast<FishPanel*>(getPreviewPanel())->setData(panelData);
         lastImagePreviewed_ = preview;
         return preview;
     }
 
-    // The preview with a panel to its right, so that nothing covers the video: the fish
-    // mask (head to the right) and, next to it at the same size, the live fish cropped
-    // and turned the same way; below them the lines of text. lock is held by the caller.
-    // The speed of the fish over the last MOTION_PLOT_SECONDS, now at the right: per
-    // column of pixels the median (line) and the maximum (faint) of the frames in it.
-    // The scale goes to the 99th percentile of the speeds shown. lock is held by the caller.
-    void FishTrackPlugin::drawSpeedPlot(cv::Mat& panel, cv::Rect place)
+    QWidget* FishTrackPlugin::getPreviewPanel()
     {
-        // the y axis with its labels takes the left of place, the plot the rest
-        const int font = cv::FONT_HERSHEY_SIMPLEX;
-        const double axisFontScale = 0.35;
-        const cv::Scalar axisColour(200, 200, 200);
-        const int axisWidth = cv::getTextSize("00000", font, axisFontScale, 1, nullptr).width + 6;
-        const cv::Rect outer = place;
-        place = cv::Rect(outer.x + axisWidth, outer.y, std::max(1, outer.width - axisWidth), outer.height);
-        cv::rectangle(panel, outer, cv::Scalar(40, 40, 40), cv::FILLED);
-        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
-        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
-        if (motion_.empty()) {
-            return;
+        if (panel_.isNull()) {
+            FishPanel *panel = new FishPanel;
+            panel_ = panel;
         }
-        const double secondsPerColumn = MOTION_PLOT_SECONDS / std::max(1, place.width);
-        const long long nowBin = (long long)std::floor(motion_.back().time / secondsPerColumn);
-        std::vector<std::vector<float>> columns(place.width);
-        std::vector<float> all;
-        // smoothed: the mean over a sliding window of the last SMOOTH frames with a speed
-        const size_t SMOOTH = 10;
-        std::deque<float> window;
-        double windowSum = 0.0;
-        for (const MotionSample& m : motion_) {
-            if (m.speed < 0.0f) continue;
-            window.push_back(m.speed);
-            windowSum += m.speed;
-            if (window.size() > SMOOTH) {
-                windowSum -= window.front();
-                window.pop_front();
-            }
-            float smoothed = (float)(windowSum / window.size());
-            // Columns are fixed spans of time (not offsets from now), so a frame stays in its
-            // column and the plot moves by whole columns: old values do not change.
-            long long bin = (long long)std::floor(m.time / secondsPerColumn);
-            int column = place.width - 1 - (int)(nowBin - bin);
-            if (column < 0 || column >= place.width) continue;
-            columns[column].push_back(smoothed);
-            all.push_back(smoothed);
-        }
-        if (all.empty()) {
-            return;
-        }
-        size_t k = std::min(all.size() - 1, (size_t)(0.99 * all.size()));
-        std::nth_element(all.begin(), all.begin() + k, all.end());
-        // the scale in steps of 1, 2, 5 times a power of 10, so it changes rarely
-        double top = std::max(10.0, (double)all[k]);
-        double step = std::pow(10.0, std::floor(std::log10(top)));
-        top = top <= step ? step : top <= 2.0 * step ? 2.0 * step : top <= 5.0 * step ? 5.0 * step : 10.0 * step;
-        auto yFor = [&](double v) { return place.y + place.height - 1 - (int)std::min(place.height - 1.0, v / top * (place.height - 1)); };
-        // y axis: 0, half and the top of the scale (px/s), right-aligned next to the plot
-        for (double v : {0.0, top / 2.0, top}) {
-            std::string label = QString::number(v, 'f', 0).toStdString();
-            int baseline = 0;
-            cv::Size size = cv::getTextSize(label, font, axisFontScale, 1, &baseline);
-            int yv = yFor(v);
-            int ty = std::min(outer.y + outer.height - 1, std::max(outer.y + size.height, yv + size.height / 2));
-            cv::putText(panel, label, cv::Point(place.x - 4 - size.width, ty), font, axisFontScale, axisColour, 1, cv::LINE_AA);
-            cv::line(panel, cv::Point(place.x - 3, yv), cv::Point(place.x, yv), axisColour, 1);
-            // a thin grid line across the plot, under the curve
-            cv::line(panel, cv::Point(place.x + 1, yv), cv::Point(place.x + place.width - 2, yv), cv::Scalar(60, 60, 60), 1);
-        }
-        // x axis: a tick every 30 s of capture time, longer at every minute; they move with the plot
-        const long long firstTick = (long long)std::ceil((nowBin - place.width + 1) * secondsPerColumn / 30.0);
-        for (long long tick = std::max(0ll, firstTick); tick * 30.0 <= (nowBin + 1) * secondsPerColumn; tick++) {
-            int column = place.width - 1 - (int)(nowBin - (long long)std::floor(tick * 30.0 / secondsPerColumn));
-            if (column < 0 || column >= place.width) continue;
-            int length = tick % 2 == 0 ? std::max(6, place.height / 6) : std::max(3, place.height / 14);
-            int bottom = place.y + place.height - 1;
-            cv::line(panel, cv::Point(place.x + column, bottom), cv::Point(place.x + column, bottom - length), axisColour, 1);
-        }
-        cv::Point last(-1, -1);
-        for (int c = 0; c < place.width; c++) {
-            std::vector<float>& v = columns[c];
-            if (v.empty()) { last = cv::Point(-1, -1); continue; }
-            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-            float median = v[v.size() / 2];
-            float max = *std::max_element(v.begin(), v.end());
-            cv::line(panel, cv::Point(place.x + c, yFor(median)), cv::Point(place.x + c, yFor(max)), cv::Scalar(70, 110, 70), 1);
-            cv::Point p(place.x + c, yFor(median));
-            if (last.x >= 0) cv::line(panel, last, p, cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
-            else cv::circle(panel, p, 0, cv::Scalar(0, 255, 0), 1);
-            last = p;
-        }
+        return panel_;
     }
 
-    // A rose of the directions the head pointed to over the last MOTION_PLOT_SECONDS,
-    // in 36 sectors of 10 deg, as in the image (0 deg to the right, y down); the
-    // radius of a sector goes with the square root of its share, so the area does.
-    // The current direction is a line. lock is held by the caller.
-    void FishTrackPlugin::drawDirectionRose(cv::Mat& panel, cv::Rect place)
+    FishTrackPlugin::~FishTrackPlugin()
     {
-        const int sectors = 36;
-        cv::rectangle(panel, place, cv::Scalar(25, 25, 25), cv::FILLED);
-        cv::rectangle(panel, place, cv::Scalar(90, 90, 90), 1);
-        cv::Point2d centre(place.x + place.width / 2.0, place.y + place.height / 2.0);
-        double radius = std::min(place.width, place.height) / 2.0 - 4.0;
-        cv::circle(panel, centre, (int)radius, cv::Scalar(70, 70, 70), 1, cv::LINE_AA);
-        cv::circle(panel, centre, (int)(radius / 2), cv::Scalar(55, 55, 55), 1, cv::LINE_AA);
-        std::vector<int> counts(sectors, 0);
-        for (const MotionSample& m : motion_) {
-            if (!m.found) continue;
-            double a = std::fmod(m.theta + 2.0 * CV_PI, 2.0 * CV_PI);
-            counts[std::min(sectors - 1, (int)(a / (2.0 * CV_PI) * sectors))]++;
-        }
-        int most = *std::max_element(counts.begin(), counts.end());
-        if (most == 0) {
-            return;
-        }
-        for (int i = 0; i < sectors; i++) {
-            if (counts[i] == 0) continue;
-            double r = radius * std::sqrt((double)counts[i] / most);
-            std::vector<cv::Point> sector{cv::Point(cvRound(centre.x), cvRound(centre.y))};
-            for (int s = 0; s <= 4; s++) {
-                double a = (i + s / 4.0) * 2.0 * CV_PI / sectors;
-                sector.push_back(cv::Point(cvRound(centre.x + r * std::cos(a)), cvRound(centre.y + r * std::sin(a))));
-            }
-            cv::fillConvexPoly(panel, sector, cv::Scalar(200, 140, 60), cv::LINE_AA);
-        }
-        const MotionSample& last = motion_.back();
-        if (last.found) {
-            cv::line(panel, centre, cv::Point2d(centre.x + radius * std::cos(last.theta), centre.y + radius * std::sin(last.theta)),
-                    cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
-        }
+        delete panel_.data();
     }
 
-    cv::Mat FishTrackPlugin::addSidePanel(const cv::Mat& preview, const QStringList& lines)
+    // What the panel shows besides the lines of text: the fish mask (head to the right)
+    // and, at the same size, the live fish cropped and turned the same way, and the
+    // motion of the last MOTION_PLOT_SECONDS for the plots. lock is held by the caller.
+    FishPanelData FishTrackPlugin::makePanelData(const QStringList& lines)
     {
-        const int margin = 8;
-        const int labelHeight = 24;
-        const int lineHeight = 20;
         const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
-        int insetWidth = std::max(cols * 2, preview.cols / 5);
-        cv::Size insetSize(insetWidth, std::max(1, insetWidth * rows / cols));
-        // On the left, one below the other, each under its label: the mask, the live fish
-        // and the speed over the last 5 min, all of the same size. On the right a square
-        // rose of the directions, as high as the three together. The text below.
-        const bool plots = !config_.computeBgMode && tracker_.isReady();
-        cv::Rect maskPlace(margin, margin + labelHeight, insetSize.width, insetSize.height);
-        cv::Rect fishPlace(margin, maskPlace.br().y + labelHeight, insetSize.width, insetSize.height);
-        cv::Rect speedPlace(margin, fishPlace.br().y + labelHeight, insetSize.width, insetSize.height);
-        const int roseSide = speedPlace.br().y - maskPlace.y;
-        cv::Rect rosePlace(2 * margin + insetSize.width, maskPlace.y, roseSide, roseSide);
-        const int panelWidth = rosePlace.br().x + margin;
-        const int textTop = speedPlace.br().y + 2 * margin + 10;
-        int panelHeight = std::max(preview.rows, textTop + lineHeight * ((int)lines.size() + 2)); // +2: the room above the headings
-        cv::Mat panel(panelHeight, panelWidth, preview.type(), cv::Scalar(40, 40, 40));
-        int y = textTop;
-        // A line without a tab is drawn as it is (a heading); one with tabs in columns,
-        // indented under the heading, each column as wide as its widest entry.
-        const int font = cv::FONT_HERSHEY_SIMPLEX;
-        const double fontScale = 0.45;
-        const int indent = 16, gap = 16;
-        std::vector<int> columnWidth;
-        for (const QString& line : lines) {
-            QStringList parts = line.split('\t');
-            for (int i = 0; parts.size() > 1 && i < parts.size() - 1; i++) {
-                int w = cv::getTextSize(parts[i].toStdString(), font, fontScale, 1, nullptr).width;
-                if ((int)columnWidth.size() <= i) columnWidth.push_back(0);
-                columnWidth[i] = std::max(columnWidth[i], w);
-            }
+        const cv::Size insetSize(cols * 2, rows * 2);
+        FishPanelData data;
+        data.lines = lines;
+        data.plotSeconds = MOTION_PLOT_SECONDS;
+        data.plots = !config_.computeBgMode && tracker_.isReady();
+        if (!data.plots) {
+            return data;
         }
-        for (const QString& line : lines) {
-            QStringList parts = line.split('\t');
-            if (parts.size() == 1) {
-                if (y > textTop) y += lineHeight / 3; // room above a heading
-                cv::putText(panel, line.toStdString(), cv::Point(margin, y), font, fontScale,
-                        cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-            }
-            else {
-                int x = margin + indent;
-                for (int i = 0; i < parts.size(); i++) {
-                    cv::putText(panel, parts[i].toStdString(), cv::Point(x, y), font, fontScale,
-                            cv::Scalar(230, 230, 230), 1, cv::LINE_AA);
-                    if (i < (int)columnWidth.size()) x += columnWidth[i] + gap;
-                }
-            }
-            y += lineHeight;
-        }
-        if (plots) {
-            drawSpeedPlot(panel, speedPlace);
-            drawDirectionRose(panel, rosePlace);
-            cv::putText(panel, "speed, last 5 min", cv::Point(speedPlace.x, speedPlace.y - labelHeight + 14), font, fontScale,
-                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-            cv::putText(panel, "direction, last 5 min", cv::Point(rosePlace.x, margin + 14), font, fontScale,
-                    cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-        }
-        cv::Mat video = preview;
-        if (panel.rows > preview.rows) {
-            cv::copyMakeBorder(preview, video, 0, panel.rows - preview.rows, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(40, 40, 40));
-        }
-        if (config_.computeBgMode || !tracker_.isReady()) {
-            cv::Mat both;
-            cv::hconcat(video, panel, both);
-            return both;
-        }
+        data.motion.assign(motion_.begin(), motion_.end());
 
         // the mask
         const cv::Mat& fishMask = tracker_.getFishMask();
-        QString maskLabel = QString("fish mask");
+        data.maskLabel = QString("fish mask");
         if (!fishMask.empty()) {
-            cv::Mat gray, inset;
+            cv::Mat gray;
             fishMask.convertTo(gray, CV_8U, 255.0);
             cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
-            cv::cvtColor(gray, inset, cv::COLOR_GRAY2BGR);
-            inset.copyTo(panel(maskPlace));
-            maskLabel += QString(", %1 frames").arg(tracker_.getFishMaskFrames());
+            data.mask = QImage(gray.data, gray.cols, gray.rows, (int)gray.step, QImage::Format_Grayscale8).copy();
+            data.maskLabel += QString(", %1 frames").arg(tracker_.getFishMaskFrames());
         }
         else {
-            maskLabel += QString(": not learned");
+            data.maskLabel += QString(": not learned");
         }
 
         // the live fish, where it was found last if it is not found now
-        QString fishLabel = QString("live fish");
+        data.fishLabel = QString("live fish");
         FishEllipse fish = result_.ellipse;
         if (fish.found && !showingStill_) {
             lastShownFish_ = fish;
         }
         else {
             fish = lastShownFish_;
-            fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
+            data.fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
         }
         if (fish.found && !currentImage_.empty()) {
             fish.x -= currentImageOffset_.x;
@@ -916,19 +1064,11 @@ namespace bias
                     cv::line(inset, cv::Point(0, py), cv::Point(tick, py), green, 1);
                     cv::line(inset, cv::Point(inset.cols - 1 - tick, py), cv::Point(inset.cols - 1, py), green, 1);
                 }
-                inset.copyTo(panel(fishPlace));
+                cv::cvtColor(inset, inset, cv::COLOR_BGR2RGB);
+                data.fish = QImage(inset.data, inset.cols, inset.rows, (int)inset.step, QImage::Format_RGB888).copy();
             }
         }
-
-        cv::rectangle(panel, maskPlace, cv::Scalar(0, 255, 255), 1);
-        cv::rectangle(panel, fishPlace, cv::Scalar(0, 255, 255), 1);
-        cv::putText(panel, maskLabel.toStdString(), cv::Point(maskPlace.x, margin + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-        cv::putText(panel, fishLabel.toStdString(), cv::Point(fishPlace.x, fishPlace.y - labelHeight + 14), cv::FONT_HERSHEY_SIMPLEX, 0.45,
-                cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
-        cv::Mat both;
-        cv::hconcat(video, panel, both);
-        return both;
+        return data;
     }
 
     QString FishTrackPlugin::getName()

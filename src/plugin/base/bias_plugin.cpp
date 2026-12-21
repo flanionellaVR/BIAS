@@ -196,6 +196,11 @@ namespace bias
     {
     }
 
+    QWidget* BiasPlugin::getPreviewPanel()
+    {
+        return nullptr;
+    }
+
     // Protected methods
     // ------------------------------------------------------------------------
 

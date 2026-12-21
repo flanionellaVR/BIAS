@@ -9,6 +9,9 @@
 #include "stamped_image.hpp"
 #include <opencv2/core/core.hpp>
 #include <QPixmap>
+#include <QImage>
+#include <QPointer>
+#include <QStringList>
 #include <deque>
 #include <memory>
 #include <vector>
@@ -25,6 +28,23 @@ class QTimer;
 namespace bias
 {
     class BgVideoWriter;
+    class FishPanel;
+
+    // One tracked frame for the plots of the speed and the direction (speed -1: not
+    // known; theta only where found)
+    struct FishMotionSample { double time; float speed; float theta; bool found; };
+
+    // What the panel next to the preview shows, taken under the plugin lock and handed
+    // to the panel in the GUI thread
+    struct FishPanelData
+    {
+        bool plots = false;            // the mask, the live fish and the plots; else only the text
+        QStringList lines;             // headings, and rows with tabs between the columns
+        QImage mask, fish;             // empty: none
+        QString maskLabel, fishLabel;
+        std::vector<FishMotionSample> motion;
+        double plotSeconds = 300.0;    // time span of the plots
+    };
 
     // Result of tracking one frame
     struct FishTrackResult
@@ -69,6 +89,7 @@ namespace bias
             static const int MAX_BG_FRAMES;
 
             FishTrackPlugin(QWidget *parent=0);
+            virtual ~FishTrackPlugin();
 
             virtual void reset();
             virtual void stop();
@@ -88,6 +109,7 @@ namespace bias
             virtual void setCameraImageArea(QRect area, QSize sensorSize);
             virtual void showStillImage(const cv::Mat& image);
             virtual bool getPreviewZoom(QPointF imagePos, int size, cv::Mat& pixels, QPoint& cameraPos, QSize& videoSize);
+            virtual QWidget* getPreviewPanel();
 
             RtnStatus applyConfig(FishTrackConfig config, bool reloadBackground=false);
             FishTrackStats getStats();
@@ -128,11 +150,9 @@ namespace bias
             double prevFishX_ = 0.0, prevFishY_ = 0.0, prevFishTime_ = 0.0;
             // the last 5 min of tracked frames, for the plots of the speed and the direction
             // (speed -1: not known; theta only where found)
-            struct MotionSample { double time; float speed; float theta; bool found; };
+            typedef FishMotionSample MotionSample;
             std::deque<MotionSample> motion_;
             static const double MOTION_PLOT_SECONDS;
-            void drawSpeedPlot(cv::Mat& panel, cv::Rect place);
-            void drawDirectionRose(cv::Mat& panel, cv::Rect place);
             bool haveFrame_;
             bool warnedNotReady_;
             bool firstLogEntry_;
@@ -153,7 +173,7 @@ namespace bias
             cv::Mat previewFrame_;
             cv::Point previewFrameOffset_;
             double previewScale_ = 0.0;   // preview pixels per pixel of previewFrame_
-            cv::Size previewVideoSize_;   // the video part of the preview image
+            cv::Size previewVideoSize_;   // the preview image
             cv::Rect cropRectFor(const FishTrackConfig& config) const;
             void setTrackerBackground();
             double nextBgVideoTime_;
@@ -162,7 +182,10 @@ namespace bias
             long long lastFramePreviewed_;
             cv::Mat lastImagePreviewed_;
 
-            cv::Mat addSidePanel(const cv::Mat& preview, const QStringList& lines);
+            // the panel beside the preview (see getPreviewPanel); created when first asked for
+            QPointer<FishPanel> panel_;
+            // what the panel shows for the current frame; the plugin lock is held by the caller
+            FishPanelData makePanelData(const QStringList& lines);
 
             std::shared_ptr<LockableDeque<FishTrackResult>> trackDequePtr_;
 

@@ -2119,7 +2119,39 @@ namespace bias
             }
         }
 
+        updatePluginPanel();
         updateAllImageLabels();
+    }
+
+
+    void CameraWindow::updatePluginPanel()
+    {
+        QWidget *wanted = nullptr;
+        if (isPluginEnabled())
+        {
+            QPointer<BiasPlugin> pluginPtr = getCurrentPlugin();
+            if (!pluginPtr.isNull())
+            {
+                wanted = pluginPtr -> getPreviewPanel();
+            }
+        }
+        if (wanted == pluginPanelPtr_.data())
+        {
+            return;
+        }
+        QLayout *layoutPtr = pluginPreviewTabPtr_ -> layout();
+        if (!pluginPanelPtr_.isNull())
+        {
+            layoutPtr -> removeWidget(pluginPanelPtr_);
+            pluginPanelPtr_ -> hide();
+            pluginPanelPtr_ -> setParent(nullptr); // the plugin keeps it
+        }
+        pluginPanelPtr_ = wanted;
+        if (wanted != nullptr)
+        {
+            layoutPtr -> addWidget(wanted);
+            wanted -> show();
+        }
     }
 
 
@@ -2135,6 +2167,7 @@ namespace bias
 
     void CameraWindow::tabWidgetChanged(int index)
     {
+        updatePluginPanel();
         updateAllImageLabels();
     }
 

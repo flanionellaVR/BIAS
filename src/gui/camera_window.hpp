@@ -401,6 +401,10 @@ namespace bias
                     );
             void drawPluginZoom(QPixmap &pixmapShown, float scaleFactor);
             void updateAllImageLabels();
+            // Puts the panel of the current plugin (BiasPlugin::getPreviewPanel) beside the
+            // plugin preview image, and takes out the one of another plugin
+            void updatePluginPanel();
+            QPointer<QWidget> pluginPanelPtr_;
 
             void resizeImageLabel(
                     ImageLabel *imageLabelPtr, 
