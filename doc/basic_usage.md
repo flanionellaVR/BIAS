@@ -135,6 +135,7 @@ BIAS supports several different logging file formats (bmp, jpg, avi, fmf, ufmf) 
 
 > [!NOTE]
 > The ufmf format keeps a background histogram with one counter (4 bytes) per pixel and per histogram bin. Its memory use is width × height × 256 bins × 4 bytes. The number of bins is fixed. For a 4504 × 4504 image this is about 20.8 GB. Make sure the computer has enough memory, or use a smaller ROI.
+
 #### avi with the MJPG codec
 
 For the avi format with the MJPG codec (the default codec), BIAS uses its own writer instead of OpenCV's:
