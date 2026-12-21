@@ -128,6 +128,7 @@ namespace bias
             virtual QString getLogFileName(bool includeAutoNaming);
             virtual QString getLogFileFullPath(bool includeAutoNaming);
             virtual void showEvent(QShowEvent *event);
+            virtual bool eventFilter(QObject *watched, QEvent *event);
 
         signals:
 
@@ -145,6 +146,8 @@ namespace bias
             bool setBgImageFilePath(QString newBgImageFilePath);
             bool saveBgMedianImage(cv::Mat bgMedianImage, QString bgImageFilePath);
             void setPreviewImage(cv::Mat matImage, FlyTrackConfig config);
+            void updatePreviewPixmap();
+            QPixmap previewPixmap_; // preview image before it is scaled to the preview label
 
             //void setBackgroundModel();
             void setBackgroundModel(cv::Mat& bgMedianImage, FlyTrackConfig& config);

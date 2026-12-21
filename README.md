@@ -46,6 +46,7 @@ BIAS provides the following features:
 - [Setting up a build environment on Windows 7 & 8](doc/build_environ_setup_win.md)
 - [Developer: thread affinity](doc/dev/thread_affinity.md)
 - [Developer: ufmf background histogram](doc/dev/ufmf_background_histogram.md)
+- [Developer: FlyTrack with large images](doc/dev/flytrack_large_images.md)
 
 ## Installation
 
