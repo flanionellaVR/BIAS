@@ -4,3 +4,4 @@
 /.vs/
 /build*/
 __pycache__/
+/tools/fish_sprites/build/
