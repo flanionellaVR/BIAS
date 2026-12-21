@@ -67,6 +67,7 @@ set(
     video_writer_bmp.cpp
     video_writer_jpg.cpp
     video_writer_avi.cpp
+    avi_mjpeg_writer.cpp
     video_writer_fmf.cpp
     video_writer_ufmf.cpp
     background_data_ufmf.cpp

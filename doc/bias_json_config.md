@@ -278,3 +278,7 @@ BIAS’ configuration data (GUI + camera settings) can be serialized to the json
     }
 }
 ```
+
+## avi codec
+
+`logging.settings.avi.codec` selects the avi codec, as a four character code (default `MJPG`). With `MJPG` BIAS writes the file with its own multithreaded writer, see [avi with the MJPG codec](basic_usage.md#avi-with-the-mjpg-codec).

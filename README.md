@@ -49,6 +49,7 @@ BIAS provides the following features:
 - [Developer: FlyTrack with large images](doc/dev/flytrack_large_images.md)
 - [Developer: dialog sizes and display scaling](doc/dev/dialog_scaling.md)
 - [Developer: connection error messages](doc/dev/connect_errors.md)
+- [Developer: multithreaded MJPG avi writer](doc/dev/avi_mjpeg_writer.md)
 
 ## Installation
 

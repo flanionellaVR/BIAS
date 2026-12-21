@@ -57,3 +57,4 @@ Note, BIAS can only use one backend at a time and the software must be compiled 
 - [FlyTrack with large images](dev/flytrack_large_images.md)
 - [Dialog sizes and display scaling](dev/dialog_scaling.md)
 - [Connection error messages](dev/connect_errors.md)
+- [Multithreaded MJPG avi writer](dev/avi_mjpeg_writer.md)
