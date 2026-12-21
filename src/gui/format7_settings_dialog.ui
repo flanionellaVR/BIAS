@@ -62,12 +62,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -117,12 +111,6 @@
             <size>
              <width>200</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>200</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -181,12 +169,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>55</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -241,12 +223,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -267,12 +243,6 @@
             <size>
              <width>60</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -311,12 +281,6 @@
             <size>
              <width>55</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>55</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -373,12 +337,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -399,12 +357,6 @@
             <size>
              <width>60</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -443,12 +395,6 @@
             <size>
              <width>55</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>55</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -505,12 +451,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -531,12 +471,6 @@
             <size>
              <width>60</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -575,12 +509,6 @@
             <size>
              <width>55</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>55</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -637,12 +565,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -663,12 +585,6 @@
             <size>
              <width>60</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="font">
@@ -712,12 +628,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>100</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="font">
             <font>
              <weight>50</weight>
@@ -757,12 +667,6 @@
             <size>
              <width>200</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>200</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="palette">
@@ -857,12 +761,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="text">
             <string>Off</string>
            </property>
@@ -882,12 +780,6 @@
              <height>0</height>
             </size>
            </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="text">
             <string>Show</string>
            </property>
@@ -905,12 +797,6 @@
             <size>
              <width>60</width>
              <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>60</width>
-             <height>16777215</height>
             </size>
            </property>
            <property name="text">

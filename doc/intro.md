@@ -55,3 +55,4 @@ Note, BIAS can only use one backend at a time and the software must be compiled 
 - [Thread affinity](dev/thread_affinity.md)
 - [ufmf background histogram](dev/ufmf_background_histogram.md)
 - [FlyTrack with large images](dev/flytrack_large_images.md)
+- [Dialog sizes and display scaling](dev/dialog_scaling.md)

@@ -47,6 +47,7 @@ BIAS provides the following features:
 - [Developer: thread affinity](doc/dev/thread_affinity.md)
 - [Developer: ufmf background histogram](doc/dev/ufmf_background_histogram.md)
 - [Developer: FlyTrack with large images](doc/dev/flytrack_large_images.md)
+- [Developer: dialog sizes and display scaling](doc/dev/dialog_scaling.md)
 
 ## Installation
 
