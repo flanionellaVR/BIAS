@@ -364,8 +364,8 @@ faint rear comes and goes above the threshold. For them:
   border of the ROI.
 - **Position.** The feature mask of the model was laid on the candidate at the
   shift along its axis (within 20 cells) where the two correlated best
-  (`fitPosition`); the body point was the middle of the model there, and the point
-  reported the front end of the outline mask (`positionPoint` `head`). For a blob
+  (`fitPosition`); the point reported was the middle of the model there
+  (`positionPoint` `body`), and the head end the front end of the outline mask. For a blob
   with a/b < 1.25 the body point was placed by where the strongest column of the
   feature mask lies in the model.
 - **Heading reported.** θ was low-pass filtered with a cut-off of
