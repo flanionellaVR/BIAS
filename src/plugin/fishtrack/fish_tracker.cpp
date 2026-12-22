@@ -228,7 +228,7 @@ namespace bias
         return false;
     }
 
-    static const char* POSITION_POINT_NAMES[N_FISH_POSITION_POINTS] = { "eyes", "center", "head" };
+    static const char* POSITION_POINT_NAMES[N_FISH_POSITION_POINTS] = { "eyes", "center", "head", "body" };
 
     std::string fishPositionPointToString(FishPositionPoint point)
     {
@@ -2803,6 +2803,12 @@ namespace bias
             }
             result.x += front * c;
             result.y += front * s;
+        }
+        else if (params_.positionPoint == FISH_POSITION_BODY) {
+            // the middle of the model of the fish laid on it by its features (fitPosition):
+            // the steadiest point of a fish whose faint ends come and go
+            result.x = result.bodyX;
+            result.y = result.bodyY;
         }
         // FISH_POSITION_CENTER: x, y is the centre of its mass, as the candidate has it
         return result;

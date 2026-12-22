@@ -215,7 +215,7 @@ The preset is applied first; keys given in the same configuration are set after 
 
 | Key | `larva` | `adult` | Meaning |
 |---|---|---|---|
-| `positionPoint` | `eyes` | `head` | Which point of the fish `x`, `y` is: `eyes` (the midpoint between the eyes), `center` (the centre of the blob) or `head` (the head end of the model of the fish, laid on it by its features). |
+| `positionPoint` | `eyes` | `head` | Which point of the fish `x`, `y` is: `eyes` (the midpoint between the eyes), `center` (the centre of the blob), `head` (the head end of the model of the fish, laid on it by its features) or `body` (the middle of that model). `body` is the steadiest point of an adult: it does not swing with the heading as the head end does (25 px ahead of it), and does not jump when the faint rear of the fish drops below the threshold as the centre of the blob does. |
 | `fitPosition` | `false` | `true` | The place of the fish along its axis is taken from its features, not from the centre of its blob: the feature mask of its model is laid on the blob where the two agree best. |
 | `headingFilterHz` | `0` | `20` | The heading reported is smoothed with a low pass of this cut-off (Hz) while the fish holds its heading; the cut-off rises by `headingFilterBeta` Hz per rad/s the fish turns at, so that a turn is followed with little delay. The head end reported lies along this heading. 0: off. |
 | `headingFilterBeta` | `3` | `3` | See `headingFilterHz`. |
@@ -363,7 +363,7 @@ The closing brackets are written when the capture stops. If BIAS stops in any ot
 | `lit` | - | false for an unlit frame (`minLitFraction`); it was not tracked. |
 | `n_found` | - | Several fish only: how many fish were found in this frame. |
 | `predicted` | - | true if the fish was not found in this frame but is carried along its path (`predictFor`): `x`, `y` are then where it would be at the speed it last had, and `a`, `b`, `theta` and `area` those of the frame it was last found in. `found` stays false. |
-| `fish` | - | Several fish only: all fish, one object each with `found`, `x`, `y`, `a`, `b`, `theta`, `area` (as above, `null` if neither found nor predicted), `likelihood`, `center_x`, `center_y` (the centre of its blob; `x`, `y` is the point set by `positionPoint`) and `predicted`. The fields above are those of the first fish. |
+| `fish` | - | Several fish only: all fish, one object each with `found`, `x`, `y`, `a`, `b`, `theta`, `area` (as above, `null` if neither found nor predicted), `likelihood`, `center_x`, `center_y` (the centre of its blob; `x`, `y` is the point set by `positionPoint`), `body_x`, `body_y` (the middle of its model laid on it; the centre of its blob where there is no model yet) and `predicted`. The fields above are those of the first fish. |
 
 **theta.** Without an origin, theta is measured in the image: 0 points to the right, and positive angles turn towards +y, which is down on the screen, so clockwise as you see it. With an origin, the sign of theta is turned: 0 points to the right and positive angles turn counterclockwise, as in the usual math convention with y up.
 

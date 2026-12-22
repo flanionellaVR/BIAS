@@ -215,10 +215,14 @@ namespace bias
                 // the centre of its blob as well: x, y is the point set by positionPoint
                 double cx = result.haveOrigin ? fish.centerX - result.originX : fish.centerX;
                 double cy = result.haveOrigin ? result.originY - fish.centerY : fish.centerY;
-                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10,\"predicted\": %11}")
+                // ... and the middle of its model laid on it (the centre of its blob where there is none)
+                double bx = result.haveOrigin ? fish.bodyX - result.originX : fish.bodyX;
+                double by = result.haveOrigin ? result.originY - fish.bodyY : fish.bodyY;
+                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10,\"predicted\": %11,\"body_x\": %12,\"body_y\": %13}")
                         .arg(fish.found ? "true" : "false").arg(value(fx, 3)).arg(value(fy, 3)).arg(value(fish.a, 3))
                         .arg(value(fish.b, 3)).arg(value(ftheta, 5)).arg(value(fish.area, 0)).arg(fish.likelihood, 0, 'f', 4)
-                        .arg(value(cx, 3)).arg(value(cy, 3)).arg(fish.predicted ? "true" : "false");
+                        .arg(value(cx, 3)).arg(value(cy, 3)).arg(fish.predicted ? "true" : "false")
+                        .arg(value(bx, 3)).arg(value(by, 3));
             }
             json += QString("\"n_found\": %1,").arg(nFound);
             json += QString("\"fish\": [%1],").arg(fishJson.join(","));

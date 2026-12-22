@@ -66,8 +66,8 @@ namespace bias
     // Which point of the fish x, y is: the midpoint between its eyes, the centre of its
     // mass (of its pixels weighted by their contrast, see weightByContrast), or its
     // head end (the front end of its outline mask, laid on the fish)
-    enum FishPositionPoint { FISH_POSITION_EYES, FISH_POSITION_CENTER, FISH_POSITION_HEAD };
-    const int N_FISH_POSITION_POINTS = 3;
+    enum FishPositionPoint { FISH_POSITION_EYES, FISH_POSITION_CENTER, FISH_POSITION_HEAD, FISH_POSITION_BODY };
+    const int N_FISH_POSITION_POINTS = 4;
 
     std::string fishRoiTypeToString(FishRoiType roiType);
     bool fishRoiTypeFromString(const std::string& name, FishRoiType& roiType);
@@ -402,7 +402,8 @@ namespace bias
         // The tracked fish, in pixels of the full image. With FISH_POSITION_EYES the
         // midpoint between its eyes; where the eyes are not seen, the place where they
         // are within the fish (as learned while they were seen). With
-        // FISH_POSITION_CENTER the centre of its mass. A candidate: the centre of the ellipse.
+        // FISH_POSITION_CENTER the centre of its mass, with FISH_POSITION_HEAD its head
+        // end, with FISH_POSITION_BODY bodyX, bodyY. A candidate: the centre of the ellipse.
         double x = 0.0;
         double y = 0.0;
         double centerX = 0.0; // centre of the ellipse
