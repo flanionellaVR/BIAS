@@ -195,7 +195,7 @@ namespace bias
         return false;
     }
 
-    static const char* ROI_NAMES[N_FISH_ROI_TYPES] = { "none", "circle", "rectangle" };
+    static const char* ROI_NAMES[N_FISH_ROI_TYPES] = { "none", "circle", "rectangle", "corners" };
 
     std::string fishRoiTypeToString(FishRoiType roiType)
     {
@@ -431,6 +431,51 @@ namespace bias
         }
     }
 
+    std::vector<cv::Point2d> fishRoiPolygon(const FishTrackParams& params, bool inset)
+    {
+        std::vector<cv::Point2d> points = params.roiCorners;
+        const size_t n = points.size();
+        if (n < 3) {
+            return std::vector<cv::Point2d>();
+        }
+        cv::Point2d centre(0.0, 0.0);
+        for (const cv::Point2d& p : points) {
+            centre += p;
+        }
+        centre *= 1.0 / n;
+        std::sort(points.begin(), points.end(), [&](const cv::Point2d& a, const cv::Point2d& b) {
+            return std::atan2(a.y - centre.y, a.x - centre.x) < std::atan2(b.y - centre.y, b.x - centre.x);
+        });
+        if (!inset || params.roiInset <= 0.0) {
+            return points;
+        }
+        std::vector<cv::Point2d> moved(n);
+        for (size_t i = 0; i < n; i++) {
+            // the sides which meet at this corner: from the corner before, to the corner after
+            const cv::Point2d a = points[(i + n - 1) % n], b = points[i], next = points[(i + 1) % n];
+            cv::Point2d d1 = b - a, d2 = next - b;
+            const double l1 = std::hypot(d1.x, d1.y), l2 = std::hypot(d2.x, d2.y);
+            if (l1 < 1e-9 || l2 < 1e-9) {
+                return std::vector<cv::Point2d>(); // two corners at the same place
+            }
+            d1 *= 1.0 / l1;
+            d2 *= 1.0 / l2;
+            // across each side, towards the inside
+            cv::Point2d n1(-d1.y, d1.x), n2(-d2.y, d2.x);
+            if (n1.dot(centre - a) < 0.0) n1 = -n1;
+            if (n2.dot(centre - b) < 0.0) n2 = -n2;
+            const cv::Point2d p1 = a + n1 * params.roiInset, p2 = b + n2 * params.roiInset;
+            const double cross = d1.x * d2.y - d1.y * d2.x;
+            if (std::abs(cross) < 1e-9) {
+                moved[i] = b + n1 * params.roiInset; // the two sides are one line
+                continue;
+            }
+            const double t = ((p2.x - p1.x) * d2.y - (p2.y - p1.y) * d2.x) / cross;
+            moved[i] = p1 + d1 * t;
+        }
+        return moved;
+    }
+
     // 255 outside of the ROI, empty without a ROI
     static cv::Mat makeRoiOutside(cv::Size size, const FishTrackParams& params)
     {
@@ -443,6 +488,17 @@ namespace bias
             cv::circle(outside, cv::Point(cvRound(params.roiCenterX), cvRound(params.roiCenterY)),
                     std::max(0, cvRound(params.roiRadius)), cv::Scalar(0), -1);
         }
+        else if (params.roiType == FISH_ROI_CORNERS) {
+            const std::vector<cv::Point2d> polygon = fishRoiPolygon(params, false);
+            if (polygon.size() < 3) {
+                return cv::Mat(); // no area yet: the whole image
+            }
+            std::vector<std::vector<cv::Point>> filled(1);
+            for (const cv::Point2d& p : polygon) {
+                filled[0].push_back(cv::Point(cvRound(p.x), cvRound(p.y)));
+            }
+            cv::fillPoly(outside, filled, cv::Scalar(0));
+        }
         else {
             cv::Rect rect(cvRound(params.roiLeft), cvRound(params.roiTop),
                     std::max(0, cvRound(params.roiWidth)), std::max(0, cvRound(params.roiHeight)));
@@ -450,6 +506,11 @@ namespace bias
             if (rect.area() > 0) {
                 outside(rect).setTo(0);
             }
+        }
+        // the border moved inwards: the outside grows by roiInset
+        const int inset = cvRound(params.roiInset);
+        if (inset > 0) {
+            cv::dilate(outside, outside, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * inset + 1, 2 * inset + 1)));
         }
         return outside;
     }
@@ -482,6 +543,12 @@ namespace bias
         bgFull_ = bgImage.clone(); // it is changed as the background follows the scene
         bgFull_.convertTo(bg16_, CV_16U, 256.0);
         roiOutside_ = makeRoiOutside(imageSize_, params_);
+        roiPolygon_.clear();
+        if (params_.roiType == FISH_ROI_CORNERS) {
+            for (const cv::Point2d& p : fishRoiPolygon(params_, true)) {
+                roiPolygon_.push_back(cv::Point2f((float)p.x, (float)p.y));
+            }
+        }
         cv::Size smallSize(bgImage.cols / n, bgImage.rows / n);
         roiOutsideSmall_ = cv::Mat();
         if (!roiOutside_.empty()) {
@@ -512,6 +579,16 @@ namespace bias
         else if (params_.roiType == FISH_ROI_RECTANGLE && params_.roiWidth > 0.0 && params_.roiHeight > 0.0) {
             brightnessBox_ = cv::Rect(cvRound(params_.roiLeft), cvRound(params_.roiTop),
                     cvRound(params_.roiWidth), cvRound(params_.roiHeight)) & all;
+        }
+        else if (params_.roiType == FISH_ROI_CORNERS && params_.roiCorners.size() >= 3) {
+            // the middle two thirds of the box around the corners
+            double x0 = params_.roiCorners[0].x, x1 = x0, y0 = params_.roiCorners[0].y, y1 = y0;
+            for (const cv::Point2d& p : params_.roiCorners) {
+                x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+                y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
+            }
+            brightnessBox_ = cv::Rect(cvRound(x0 + (x1 - x0) / 6.0), cvRound(y0 + (y1 - y0) / 6.0),
+                    cvRound((x1 - x0) * 2.0 / 3.0), cvRound((y1 - y0) * 2.0 / 3.0)) & all;
         }
         if (brightnessBox_.area() == 0) {
             brightnessBox_ = all;
@@ -1796,6 +1873,13 @@ namespace bias
             cx = params_.roiCenterX;
             cy = params_.roiCenterY;
         }
+        else if (params_.roiType == FISH_ROI_CORNERS && params_.roiCorners.size() >= 3) {
+            cx = cy = 0.0;
+            for (const cv::Point2d& p : params_.roiCorners) {
+                cx += p.x / params_.roiCorners.size();
+                cy += p.y / params_.roiCorners.size();
+            }
+        }
         std::vector<bool> drop(candidates.size(), false);
         for (size_t i = 0; i < candidates.size(); i++) {
             for (size_t j = i + 1; j < candidates.size(); j++) {
@@ -1861,16 +1945,27 @@ namespace bias
         if (x0 < margin || y0 < margin || x1 > imageSize_.width - margin || y1 > imageSize_.height - margin) {
             return true;
         }
+        const double inset = std::max(0.0, params_.roiInset); // the border of the ROI is that far inside
         if (params_.roiType == FISH_ROI_RECTANGLE) {
-            if (x0 < params_.roiLeft + margin || y0 < params_.roiTop + margin
-                    || x1 > params_.roiLeft + params_.roiWidth - margin || y1 > params_.roiTop + params_.roiHeight - margin) {
+            if (x0 < params_.roiLeft + inset + margin || y0 < params_.roiTop + inset + margin
+                    || x1 > params_.roiLeft + params_.roiWidth - inset - margin
+                    || y1 > params_.roiTop + params_.roiHeight - inset - margin) {
                 return true;
             }
         }
         if (params_.roiType == FISH_ROI_CIRCLE) {
             double fromCentre = std::hypot(candidate.ellipse.x - params_.roiCenterX, candidate.ellipse.y - params_.roiCenterY);
-            if (fromCentre + candidate.ellipse.a > params_.roiRadius) {
+            if (fromCentre + candidate.ellipse.a > params_.roiRadius - inset) {
                 return true;
+            }
+        }
+        if (params_.roiType == FISH_ROI_CORNERS && roiPolygon_.size() >= 3) {
+            // a corner of its box nearer than margin to a side of the area, or outside of it
+            for (const cv::Point2f& corner : { cv::Point2f((float)x0, (float)y0), cv::Point2f((float)x1, (float)y0),
+                    cv::Point2f((float)x0, (float)y1), cv::Point2f((float)x1, (float)y1) }) {
+                if (cv::pointPolygonTest(roiPolygon_, corner, true) < margin) {
+                    return true;
+                }
             }
         }
         return false;

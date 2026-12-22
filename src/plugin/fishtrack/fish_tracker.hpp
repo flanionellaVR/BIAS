@@ -53,8 +53,8 @@ namespace bias
     enum FishVsBgMode { FISH_DARKER_THAN_BG, FISH_BRIGHTER_THAN_BG, FISH_ANY_DIFFERENCE_BG };
     const int N_FISH_VS_BG_MODES = 3;
 
-    enum FishRoiType { FISH_ROI_NONE, FISH_ROI_CIRCLE, FISH_ROI_RECTANGLE };
-    const int N_FISH_ROI_TYPES = 3;
+    enum FishRoiType { FISH_ROI_NONE, FISH_ROI_CIRCLE, FISH_ROI_RECTANGLE, FISH_ROI_CORNERS };
+    const int N_FISH_ROI_TYPES = 4;
 
     // The kind of fish: a preset of the settings which depend on it (applyFishType).
     //  larva:  dark on a bright background, two dark eyes, a transparent tail
@@ -69,6 +69,11 @@ namespace bias
     enum FishPositionPoint { FISH_POSITION_EYES, FISH_POSITION_CENTER, FISH_POSITION_HEAD, FISH_POSITION_BODY };
     const int N_FISH_POSITION_POINTS = 4;
 
+    struct FishTrackParams;
+    // The corners of a FISH_ROI_CORNERS area in order around it, moved inwards by
+    // roiInset if inset is true (each side by that much; the corners are where
+    // neighbouring sides then meet). Empty with fewer than 3 corners.
+    std::vector<cv::Point2d> fishRoiPolygon(const FishTrackParams& params, bool inset);
     std::string fishRoiTypeToString(FishRoiType roiType);
     bool fishRoiTypeFromString(const std::string& name, FishRoiType& roiType);
     std::string fishTypeToString(FishType fishType);
@@ -91,7 +96,8 @@ namespace bias
         double relativeThreshold = 0.15;
         int backgroundThreshold = 12;
         int minArea = 200;            // minimum area of the fish, in pixels of the full image
-        FishRoiType roiType = FISH_ROI_NONE; // only look for the fish inside a circle or rectangle
+        // only look for the fish inside a circle, a rectangle or the area between corners
+        FishRoiType roiType = FISH_ROI_NONE;
         double roiCenterX = 0.0;      // circle
         double roiCenterY = 0.0;
         double roiRadius = 0.0;
@@ -99,6 +105,13 @@ namespace bias
         double roiTop = 0.0;
         double roiWidth = 0.0;
         double roiHeight = 0.0;
+        // FISH_ROI_CORNERS: the corners of the area, in any order (at least 3; with fewer
+        // the whole image is searched). For a tank which is not a rectangle along the
+        // image: a square tank seen at a slight angle.
+        std::vector<cv::Point2d> roiCorners;
+        // The border of the ROI is moved inwards by this many pixels, so that the bright
+        // line where a wall of the tank meets its bottom is outside of it. 0: off.
+        double roiInset = 0.0;
         bool headFromShape = true;    // without a mask: point theta at the heavier end of the fish
         int maxCandidates = 5;        // blobs scored per frame
         // Speed (pixels per second) at which the distance part of the fish likelihood
@@ -623,6 +636,7 @@ namespace bias
             cv::Mat edgeFull_;    // edgeThreshold times the gradient of the background, 8 bit
             cv::Mat bg16_;        // background times 256, to follow the scene in small steps
             cv::Mat roiOutside_;  // 255 outside of the ROI; empty without a ROI
+            std::vector<cv::Point2f> roiPolygon_; // FISH_ROI_CORNERS: the area, with the inset
             cv::Mat roiOutsideSmall_;
             int bandRows_;        // the background is updated one band of rows per frame
             int nextBand_;

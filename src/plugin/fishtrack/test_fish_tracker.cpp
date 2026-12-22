@@ -754,6 +754,51 @@ int main(int argc, char** argv)
         if (!ok) failures++;
     }
 
+    // ROI between four corners (a tank which is not straight in the image), and its
+    // border moved inwards (roiInset)
+    {
+        const double s = 0.8 * std::min(cx, cy);
+        FishTrackParams params;
+        params.roiType = FISH_ROI_CORNERS;
+        // given out of order; the top side falls by 0.2 px per px to the right
+        params.roiCorners = { cv::Point2d(cx + s, cy + s), cv::Point2d(cx - s, cy - s),
+                cv::Point2d(cx + s, cy - 0.6 * s), cv::Point2d(cx - s, cy + 0.6 * s) };
+        const double x = cx + 0.6 * s, topSide = cy - 0.68 * s; // the top side at x
+        cv::Mat frameAbove = bg.clone(), frameBelow = bg.clone();
+        drawFish(frameAbove, x, topSide - 80.0, 0.0, halfLength, cv::Scalar(0)); // in the box around the corners, not between them
+        drawFish(frameBelow, x, topSide + 100.0, 0.0, halfLength, cv::Scalar(0));
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        FishEllipse above = trackDump(tracker, frameAbove, 0.0);
+        tracker.reset();
+        FishEllipse below = trackDump(tracker, frameBelow, 0.0);
+        params.roiInset = 150.0;
+        FishTracker inner;
+        inner.setBackground(bg, params);
+        FishEllipse belowInset = trackDump(inner, frameBelow, 0.0);
+        // the corners in order, each moved to where its two sides meet after both moved inwards
+        params.roiInset = 10.0;
+        std::vector<cv::Point2d> ordered = fishRoiPolygon(params, false), moved = fishRoiPolygon(params, true);
+        bool geometry = ordered.size() == 4 && moved.size() == 4;
+        double worst = 0.0;
+        for (size_t i = 0; geometry && i < 4; i++) {
+            // distance of the moved corner from the two sides which meet at the corner
+            for (size_t k : { (i + 3) % 4, i }) {
+                cv::Point2d a = ordered[k], b = ordered[(k + 1) % 4];
+                double distance = std::abs((b.x - a.x) * (moved[i].y - a.y) - (b.y - a.y) * (moved[i].x - a.x)) / std::hypot(b.x - a.x, b.y - a.y);
+                worst = std::max(worst, std::abs(distance - 10.0));
+            }
+        }
+        geometry = geometry && worst < 1e-6;
+        params.roiCorners.resize(2);
+        bool tooFew = fishRoiPolygon(params, true).empty();
+        bool ok = !above.found && below.found && !belowInset.found && geometry && tooFew;
+        printf("ROI between four corners: fish between them is found %d, fish beside a slanted side is ignored %d, "
+                "with the border moved in by 150 px the first is ignored %d, moved corners 10 px from their sides %d (off by %.1e), "
+                "no area with 2 corners %d: %s\n", below.found, !above.found, !belowInset.found, geometry, worst, tooFew, ok ? "ok" : "FAILED");
+        if (!ok) failures++;
+    }
+
     printf("\n%s\n", failures == 0 ? "all checks passed" : "CHECKS FAILED");
     return failures == 0 ? 0 : 1;
 }

@@ -259,6 +259,7 @@ namespace bias
             QDoubleSpinBox *roiTopSpinBox_;
             QDoubleSpinBox *roiWidthSpinBox_;
             QDoubleSpinBox *roiHeightSpinBox_;
+            QDoubleSpinBox *roiInsetSpinBox_;
             QDoubleSpinBox *bgFadeTimeSpinBox_;
             QCheckBox *headFromShapeCheckBox_;
             QCheckBox *showForegroundCheckBox_;

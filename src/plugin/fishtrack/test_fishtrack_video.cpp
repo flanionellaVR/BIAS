@@ -186,6 +186,24 @@ int main(int argc, char** argv)
                 params.roiType = FISH_ROI_RECTANGLE;
                 params.roiLeft = values[0]; params.roiTop = values[1]; params.roiWidth = values[2]; params.roiHeight = values[3];
             } }},
+        // the corners of the area: x1,y1,x2,y2,x3,y3,x4,y4
+        {"roiCorners", [&](const std::string& v) {
+            std::vector<double> values;
+            size_t from = 0;
+            while (from <= v.size()) {
+                size_t comma = v.find(',', from);
+                values.push_back(std::stod(v.substr(from, comma == std::string::npos ? std::string::npos : comma - from)));
+                if (comma == std::string::npos) break;
+                from = comma + 1;
+            }
+            if (values.size() >= 6 && values.size() % 2 == 0) {
+                params.roiType = FISH_ROI_CORNERS;
+                params.roiCorners.clear();
+                for (size_t i = 0; i + 1 < values.size(); i += 2) {
+                    params.roiCorners.push_back(cv::Point2d(values[i], values[i + 1]));
+                }
+            } }},
+        {"roiInset", [&](const std::string& v) { params.roiInset = std::stod(v); }},
         {"headWeightOutline", [&](const std::string& v) { params.headWeightOutline = std::stod(v); }},
         {"headWeightFeatures", [&](const std::string& v) { params.headWeightFeatures = std::stod(v); }},
         {"headWeightModel", [&](const std::string& v) { params.headWeightModel = std::stod(v); }},
@@ -305,6 +323,22 @@ int main(int argc, char** argv)
         bg = fullBg(cropRect).clone();
         trackParams.roiLeft -= cropRect.x;
         trackParams.roiTop -= cropRect.y;
+        printf("crop: %d x %d at (%d, %d)\n", cropRect.width, cropRect.height, cropRect.x, cropRect.y);
+    }
+    if (crop && params.roiType == FISH_ROI_CORNERS && params.roiCorners.size() >= 3) {
+        // the box around the corners, with the same margin
+        int margin = params.shiftTolerance + 2 * params.downsampleFactor;
+        double x0 = params.roiCorners[0].x, x1 = x0, y0 = params.roiCorners[0].y, y1 = y0;
+        for (const cv::Point2d& p : params.roiCorners) {
+            x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+            y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
+        }
+        cropRect = cv::Rect(cvFloor(x0) - margin, cvFloor(y0) - margin, cvCeil(x1 - x0) + 2 * margin, cvCeil(y1 - y0) + 2 * margin) & cropRect;
+        bg = fullBg(cropRect).clone();
+        for (cv::Point2d& p : trackParams.roiCorners) {
+            p.x -= cropRect.x;
+            p.y -= cropRect.y;
+        }
         printf("crop: %d x %d at (%d, %d)\n", cropRect.width, cropRect.height, cropRect.x, cropRect.y);
     }
 
@@ -478,6 +512,15 @@ int main(int argc, char** argv)
             if (params.roiType == FISH_ROI_RECTANGLE) {
                 cv::rectangle(color, cv::Rect2d(params.roiLeft, params.roiTop, params.roiWidth, params.roiHeight),
                         cv::Scalar(0, 200, 255), 1);
+            }
+            if (params.roiType == FISH_ROI_CORNERS) {
+                std::vector<cv::Point> outline;
+                for (const cv::Point2d& p : fishRoiPolygon(params, true)) {
+                    outline.push_back(cv::Point(cvRound(p.x), cvRound(p.y)));
+                }
+                if (outline.size() >= 3) {
+                    cv::polylines(color, std::vector<std::vector<cv::Point>>(1, outline), true, cv::Scalar(0, 200, 255), 1);
+                }
             }
             for (const FishEllipse& c : tracker.getLastCandidates()) {
                 cv::circle(color, cv::Point2d(c.x + cropRect.x, c.y + cropRect.y), 3, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);

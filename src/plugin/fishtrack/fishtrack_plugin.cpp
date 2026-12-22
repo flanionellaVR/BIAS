@@ -56,17 +56,29 @@ namespace bias
     static const int PREVIEW_LOCK_TRY_MS = 1;
     static const int STATS_TIMER_MS = 500;
 
-    // Outline of the ROI in an image which is the full image times scale
+    // Outline of the ROI in an image which is the full image times scale: where the
+    // fish is looked for, so with the border moved inwards by roiInset
     static void drawRoi(cv::Mat& image, const FishTrackParams& params, double scale, const cv::Scalar& color, int thickness)
     {
+        const double inset = std::max(0.0, params.roiInset);
         if (params.roiType == FISH_ROI_CIRCLE) {
             cv::circle(image, cv::Point(cvRound(params.roiCenterX * scale), cvRound(params.roiCenterY * scale)),
-                    std::max(0, cvRound(params.roiRadius * scale)), color, thickness, cv::LINE_AA);
+                    std::max(0, cvRound((params.roiRadius - inset) * scale)), color, thickness, cv::LINE_AA);
         }
         else if (params.roiType == FISH_ROI_RECTANGLE) {
-            cv::rectangle(image, cv::Point(cvRound(params.roiLeft * scale), cvRound(params.roiTop * scale)),
-                    cv::Point(cvRound((params.roiLeft + params.roiWidth) * scale), cvRound((params.roiTop + params.roiHeight) * scale)),
+            cv::rectangle(image, cv::Point(cvRound((params.roiLeft + inset) * scale), cvRound((params.roiTop + inset) * scale)),
+                    cv::Point(cvRound((params.roiLeft + params.roiWidth - inset) * scale),
+                        cvRound((params.roiTop + params.roiHeight - inset) * scale)),
                     color, thickness, cv::LINE_AA);
+        }
+        else if (params.roiType == FISH_ROI_CORNERS) {
+            std::vector<cv::Point> outline;
+            for (const cv::Point2d& p : fishRoiPolygon(params, true)) {
+                outline.push_back(cv::Point(cvRound(p.x * scale), cvRound(p.y * scale)));
+            }
+            if (outline.size() >= 3) {
+                cv::polylines(image, std::vector<std::vector<cv::Point>>(1, outline), true, color, thickness, cv::LINE_AA);
+            }
         }
     }
 
@@ -77,9 +89,24 @@ namespace bias
         params.roiCenterY -= offset.y;
         params.roiLeft -= offset.x;
         params.roiTop -= offset.y;
+        for (cv::Point2d& corner : params.roiCorners) {
+            corner.x -= offset.x;
+            corner.y -= offset.y;
+        }
         params.tankLeft -= offset.x;
         params.tankTop -= offset.y;
         return params;
+    }
+
+    // ROI "four corners": the corners of the area are the origin points
+    static void setRoiCorners(FishTrackConfig& config)
+    {
+        config.track.roiCorners.clear();
+        if (config.track.roiType == FISH_ROI_CORNERS) {
+            for (const QPointF& p : config.originPoints) {
+                config.track.roiCorners.push_back(cv::Point2d(p.x(), p.y()));
+            }
+        }
     }
 
     // Writes background images to one video file (Motion JPEG in an AVI container,
@@ -374,6 +401,17 @@ namespace bias
             y0 = params.roiTop;
             x1 = params.roiLeft + params.roiWidth;
             y1 = params.roiTop + params.roiHeight;
+        }
+        else if (params.roiType == FISH_ROI_CORNERS && params.roiCorners.size() >= 3) {
+            // the box around the corners
+            x0 = x1 = params.roiCorners[0].x;
+            y0 = y1 = params.roiCorners[0].y;
+            for (const cv::Point2d& corner : params.roiCorners) {
+                x0 = std::min(x0, corner.x);
+                y0 = std::min(y0, corner.y);
+                x1 = std::max(x1, corner.x);
+                y1 = std::max(y1, corner.y);
+            }
         }
         else {
             return cv::Rect();
@@ -1410,6 +1448,7 @@ namespace bias
             }
         }
 
+        setRoiCorners(config);
         acquireLock();
         config_ = config;
         if (fishStats_.size() != (size_t)std::max(1, config.track.numFish)) {
@@ -1493,6 +1532,21 @@ namespace bias
                     arena.ellipse.y = params.roiTop + params.roiHeight / 2.0;
                     arena.ellipse.a = params.roiWidth / 2.0;
                     arena.ellipse.b = params.roiHeight / 2.0;
+                }
+                else if (params.roiType == FISH_ROI_CORNERS && params.roiCorners.size() >= 3) {
+                    // centre and half sides of the box around the corners
+                    double x0 = params.roiCorners[0].x, x1 = x0, y0 = params.roiCorners[0].y, y1 = y0;
+                    for (const cv::Point2d& corner : params.roiCorners) {
+                        x0 = std::min(x0, corner.x);
+                        y0 = std::min(y0, corner.y);
+                        x1 = std::max(x1, corner.x);
+                        y1 = std::max(y1, corner.y);
+                    }
+                    arena.ellipse.found = true;
+                    arena.ellipse.x = (x0 + x1) / 2.0;
+                    arena.ellipse.y = (y0 + y1) / 2.0;
+                    arena.ellipse.a = (x1 - x0) / 2.0;
+                    arena.ellipse.b = (y1 - y0) / 2.0;
                 }
                 releaseLock();
                 value = fishTrackResultToJson(arena);
@@ -1969,6 +2023,16 @@ namespace bias
         roiTypeComboBox_->addItem("None");
         roiTypeComboBox_->addItem("Circle");
         roiTypeComboBox_->addItem("Rectangle");
+        roiTypeComboBox_->addItem("Four corners");
+        roiTypeComboBox_->setToolTip("Only the inside of the ROI is searched. Four corners: the area between 4 points "
+                "you click on the corners of the tank floor (\"Set corners\"), for a tank which is not straight in "
+                "the image; the origin is the mean of the 4 points.");
+        roiInsetSpinBox_ = new QDoubleSpinBox(this);
+        roiInsetSpinBox_->setObjectName("roiInsetSpinBox");
+        roiInsetSpinBox_->setRange(0.0, 500.0);
+        roiInsetSpinBox_->setDecimals(0);
+        roiInsetSpinBox_->setToolTip("The border of the ROI is moved inwards by this many pixels, so that the bright line "
+                "where a wall of the tank meets its bottom is outside of it. The yellow outline shows the border as moved. 0: off");
         roiCenterXSpinBox_ = new QDoubleSpinBox(this);
         roiCenterYSpinBox_ = new QDoubleSpinBox(this);
         roiRadiusSpinBox_ = new QDoubleSpinBox(this);
@@ -2070,7 +2134,8 @@ namespace bias
         originPointsButton_ = new QPushButton("Set origin points", this);
         originPointsButton_->setCheckable(true);
         originPointsButton_->setToolTip("While pressed: on the background image a left click adds a point, a right click "
-                "removes the nearest one. Rectangle ROI: 4 points, the origin (0,0) is their mean. Circle ROI: 3 points on "
+                "removes the nearest one. Rectangle ROI: 4 points, the origin (0,0) is their mean. Four corners ROI: the 4 "
+                "corners of the tank floor, where its walls meet the bottom; the ROI is the area between them. Circle ROI: 3 points on "
                 "the circumference, the origin is the centre of the circle. Positions are then from the origin, "
                 "x to the right, y up, in camera pixels.");
         originLabel_ = new QLabel(this);
@@ -2124,6 +2189,7 @@ namespace bias
         formLayout->addRow("ROI", roiTypeLayout);
         formLayout->addRow("Circle", roiLayout);
         formLayout->addRow("Rectangle", roiRectLayout);
+        formLayout->addRow("ROI inset (pixels)", roiInsetSpinBox_);
         formLayout->addRow("", cropCameraCheckBox_);
         formLayout->addRow("Origin", originLayout);
 
@@ -2201,7 +2267,7 @@ namespace bias
         connect(autoFitRoiButton_, SIGNAL(clicked()), this, SLOT(autoFitRoiButtonClicked()));
         connect(originPointsButton_, SIGNAL(toggled(bool)), this, SLOT(originPointsButtonToggled(bool)));
         for (QDoubleSpinBox *box : { roiCenterXSpinBox_, roiCenterYSpinBox_, roiRadiusSpinBox_,
-                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_ }) {
+                roiLeftSpinBox_, roiTopSpinBox_, roiWidthSpinBox_, roiHeightSpinBox_, roiInsetSpinBox_ }) {
             connect(box, SIGNAL(valueChanged(double)), this, SLOT(roiValuesChanged()));
         }
 
@@ -2239,6 +2305,7 @@ namespace bias
         roiTopSpinBox_->setValue(config.track.roiTop);
         roiWidthSpinBox_->setValue(config.track.roiWidth);
         roiHeightSpinBox_->setValue(config.track.roiHeight);
+        roiInsetSpinBox_->setValue(config.track.roiInset);
         bgFadeTimeSpinBox_->setValue(config.track.bgFadeTime);
         roiCenterXSpinBox_->setValue(config.track.roiCenterX);
         roiCenterYSpinBox_->setValue(config.track.roiCenterY);
@@ -2386,16 +2453,21 @@ namespace bias
     {
         int needed = FishTrackConfig::originPointsNeeded((FishRoiType)roiTypeComboBox_->currentIndex());
         if (needed == 0) {
-            originLabel_->setText("needs a rectangle or circle ROI");
+            originLabel_->setText("needs a ROI");
             return;
         }
+        const bool corners = roiTypeComboBox_->currentIndex() == FISH_ROI_CORNERS;
         FishTrackConfig config;
         config.track.roiType = (FishRoiType)roiTypeComboBox_->currentIndex();
         config.originPoints = uiOriginPoints_;
         QPointF originPos;
         if (config.origin(originPos)) {
-            originLabel_->setText(QString("%1 points, origin at (%2, %3)").arg(needed)
+            originLabel_->setText(QString(corners ? "%1 corners, origin at (%2, %3)" : "%1 points, origin at (%2, %3)").arg(needed)
                     .arg(originPos.x(), 0, 'f', 1).arg(originPos.y(), 0, 'f', 1));
+        }
+        else if (corners) {
+            originLabel_->setText(QString("%1 of %2 corners: %3").arg(uiOriginPoints_.size()).arg(needed)
+                    .arg(uiOriginPoints_.size() >= 3 ? "camera pixels" : "no ROI yet, the whole image is searched"));
         }
         else {
             originLabel_->setText(QString("%1 of %2 points: camera pixels").arg(uiOriginPoints_.size()).arg(needed));
@@ -2554,6 +2626,9 @@ namespace bias
         if (modeComboBox_->currentIndex() != 0 || !previewToImage(mouse->pos(), p)) {
             return false;
         }
+        if (roiTypeComboBox_->currentIndex() == FISH_ROI_CORNERS) {
+            return false; // its corners are clicked ("Set corners"), not dragged
+        }
         FishTrackConfig config;
         getUiValues(config);
         FishTrackParams params = config.track;
@@ -2696,6 +2771,7 @@ namespace bias
         config.track.roiTop = roiTopSpinBox_->value();
         config.track.roiWidth = roiWidthSpinBox_->value();
         config.track.roiHeight = roiHeightSpinBox_->value();
+        config.track.roiInset = roiInsetSpinBox_->value();
         config.track.bgFadeTime = bgFadeTimeSpinBox_->value();
         config.track.roiCenterX = roiCenterXSpinBox_->value();
         config.track.roiCenterY = roiCenterYSpinBox_->value();
@@ -2705,6 +2781,7 @@ namespace bias
         config.cropCamera = cropCameraCheckBox_->isChecked();
         config.trackFilePath = trackFilePathLineEdit_->text().trimmed();
         config.originPoints = uiOriginPoints_;
+        setRoiCorners(config);
     }
 
     void FishTrackPlugin::setUiEnabled()
@@ -2713,6 +2790,7 @@ namespace bias
         bool fullRes = algorithmComboBox_->currentData().toInt() == FISH_ALG_FULL_RES;
         bool circle = roiTypeComboBox_->currentIndex() == FISH_ROI_CIRCLE;
         bool rectangle = roiTypeComboBox_->currentIndex() == FISH_ROI_RECTANGLE;
+        bool corners = roiTypeComboBox_->currentIndex() == FISH_ROI_CORNERS;
         nFramesSkipSpinBox_->setEnabled(!trackMode);
         loadBgButton_->setEnabled(trackMode);
         algorithmComboBox_->setEnabled(trackMode);
@@ -2732,9 +2810,11 @@ namespace bias
         shiftToleranceSpinBox_->setEnabled(trackMode);
         pathTrackingCheckBox_->setEnabled(trackMode);
         roiTypeComboBox_->setEnabled(trackMode);
-        autoFitRoiButton_->setEnabled(trackMode && !bgPreviewPixmap_.isNull());
+        autoFitRoiButton_->setEnabled(trackMode && !corners && !bgPreviewPixmap_.isNull());
+        roiInsetSpinBox_->setEnabled(trackMode && (circle || rectangle || corners));
+        originPointsButton_->setText(corners ? "Set corners" : "Set origin points");
         cropCameraCheckBox_->setEnabled(trackMode);
-        bool originPossible = trackMode && (circle || rectangle) && !bgPreviewPixmap_.isNull();
+        bool originPossible = trackMode && (circle || rectangle || corners) && !bgPreviewPixmap_.isNull();
         if (!originPossible && originPointsButton_->isChecked()) {
             originPointsButton_->setChecked(false);
         }

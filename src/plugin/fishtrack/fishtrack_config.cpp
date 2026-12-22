@@ -19,7 +19,7 @@ namespace bias
 
     int FishTrackConfig::originPointsNeeded(FishRoiType roiType)
     {
-        if (roiType == FISH_ROI_RECTANGLE) return 4;
+        if (roiType == FISH_ROI_RECTANGLE || roiType == FISH_ROI_CORNERS) return 4;
         if (roiType == FISH_ROI_CIRCLE) return 3;
         return 0;
     }
@@ -74,6 +74,7 @@ namespace bias
         configMap.insert("roiTop", track.roiTop);
         configMap.insert("roiWidth", track.roiWidth);
         configMap.insert("roiHeight", track.roiHeight);
+        configMap.insert("roiInset", track.roiInset);
         configMap.insert("bgFadeTime", track.bgFadeTime);
         configMap.insert("bgVideoInterval", bgVideoInterval);
         configMap.insert("headFromShape", track.headFromShape);
@@ -253,6 +254,8 @@ namespace bias
         readDouble("roiTop", track.roiTop);
         readDouble("roiWidth", track.roiWidth);
         readDouble("roiHeight", track.roiHeight);
+        readDouble("roiInset", track.roiInset);
+        if (track.roiInset < 0.0) { rtnStatus.success = false; rtnStatus.appendMessage(QString("roiInset must be at least 0")); }
         readDouble("bgFadeTime", track.bgFadeTime);
         readDouble("bgVideoInterval", bgVideoInterval);
         readBool("headFromShape", track.headFromShape);
