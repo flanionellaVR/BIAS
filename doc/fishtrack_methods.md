@@ -357,7 +357,11 @@ faint rear comes and goes above the threshold. For them:
   motion cosine relative to the heading, turned the fish and its model round below
   −0.3. A blob with a/b < `headMinElongation` (1.25) took its heading from the way
   swum over frames with such a blob, else kept the heading of the frame before,
-  and was not learned.
+  and was not learned. If its peak was at least `minPeak`, the frame did not count
+  for the running mean of the fish likelihood (`minFollowFishLikelihood`), and for
+  a fish without a model its size cost at most 0.9 (so that it was taken only
+  where no candidate of the size of a fish was free), unless it touched the
+  border of the ROI.
 - **Position.** The feature mask of the model was laid on the candidate at the
   shift along its axis (within 20 cells) where the two correlated best
   (`fitPosition`); the body point was the middle of the model there, and the point
