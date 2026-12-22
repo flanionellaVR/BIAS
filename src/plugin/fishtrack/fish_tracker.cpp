@@ -2387,7 +2387,21 @@ namespace bias
         }
         // what is followed has to keep looking like the fish
         bool unlike = false;
-        if (useMask && params_.minFollowFishLikelihood > 0.0 && params_.fishLikelihoodWindow > 0.0) {
+        // ... but a blob which is only the brightest part of the fish (headMinElongation),
+        // and bright enough to be taken for a fish before there is a model (minPeak), is
+        // neither like nor unlike the fish in its size and shape: such a frame does not
+        // count. In dim light a fish can show like this for seconds (its brightest part
+        // then about half as bright as in a frame which shows all of it), and was
+        // dropped as not the fish after 3 s of it.
+        const bool brightestPartOnly = params_.headMinElongation > 0.0
+                && fish.ellipse.a < params_.headMinElongation * std::max(1e-6, fish.ellipse.b)
+                && (params_.minPeak <= 0.0 || fish.ellipse.peak >= params_.minPeak);
+        if (brightestPartOnly) {
+            if (f.fishLikelihoodTime >= 0.0) {
+                f.fishLikelihoodTime = timeStamp;
+            }
+        }
+        else if (useMask && params_.minFollowFishLikelihood > 0.0 && params_.fishLikelihoodWindow > 0.0) {
             if (f.fishLikelihoodTime < 0.0) {
                 f.fishLikelihoodMean = std::max(fish.likelihoodFish, params_.minFollowFishLikelihood);
             }
