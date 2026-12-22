@@ -119,6 +119,7 @@ int main(int argc, char** argv)
     int overlayEvery = 0;
     bool crop = false;
     long debugFrom = -1, debugTo = -1; // frames whose candidates are printed
+    int candidatesEvery = 0;           // every n-th frame all candidates are written to candidates.csv
     std::map<std::string, std::function<void(const std::string&)>> keys = {
         {"numFish", [&](const std::string& v) { params.numFish = std::stoi(v); }},
         {"algorithm", [&](const std::string& v) { fishTrackAlgorithmFromString(v, params.algorithm); }},
@@ -203,9 +204,25 @@ int main(int argc, char** argv)
         {"learnNeedsHeadAtStart", [&](const std::string& v) { params.learnNeedsHeadAtStart = std::stoi(v) != 0; }},
         {"likelihoodFromContrast", [&](const std::string& v) { params.likelihoodFromContrast = std::stoi(v) != 0; }},
         {"pathResumeNear", [&](const std::string& v) { params.pathResumeNear = std::stoi(v) != 0; }},
+        {"fitPosition", [&](const std::string& v) { params.fitPosition = std::stoi(v) != 0; }},
+        {"headSlowTime", [&](const std::string& v) { params.headSlowTime = std::stod(v); }},
+        {"growThreshold", [&](const std::string& v) { params.growThreshold = std::stod(v); }},
+        {"growReach", [&](const std::string& v) { params.growReach = std::stod(v); }},
+        {"bgKeepLost", [&](const std::string& v) { params.bgKeepLost = std::stod(v); }},
+        {"stealAfterStill", [&](const std::string& v) { params.stealAfterStill = std::stod(v); }},
+        {"likelihoodFromPeak", [&](const std::string& v) { params.likelihoodFromPeak = std::stoi(v) != 0; }},
+        {"peakSigma", [&](const std::string& v) { params.peakSigma = std::stod(v); }},
+        {"minPeak", [&](const std::string& v) { params.minPeak = std::stod(v); }},
+        {"staticSpotsBlock", [&](const std::string& v) { params.staticSpotsBlock = std::stoi(v) != 0; }},
+        {"fishLikelihoodWindow", [&](const std::string& v) { params.fishLikelihoodWindow = std::stod(v); }},
+        {"bgKeepFollowsLight", [&](const std::string& v) { params.bgKeepFollowsLight = std::stoi(v) != 0; }},
+        {"headSlowTail", [&](const std::string& v) { params.headSlowTail = std::stod(v); }},
+        {"headSlowMass", [&](const std::string& v) { params.headSlowMass = std::stod(v); }},
+        {"headSlowReverse", [&](const std::string& v) { params.headSlowReverse = std::stod(v); }},
         {"fadeRestingFish", [&](const std::string& v) { params.fadeRestingFish = std::stoi(v) != 0; }},
         {"positionPoint", [&](const std::string& v) { fishPositionPointFromString(v, params.positionPoint); }},
         {"fishType", [&](const std::string&) {}}, // applied before the other settings, see below
+        {"candidatesEvery", [&](const std::string& v) { candidatesEvery = std::stoi(v); }},
         {"debugFrom", [&](const std::string& v) { debugFrom = std::stol(v); }},
         {"debugTo", [&](const std::string& v) { debugTo = std::stol(v); }},
         {"bg", [&](const std::string& v) { bgPath = v; }},
@@ -299,6 +316,30 @@ int main(int argc, char** argv)
         fprintf(csv, ",x%d,y%d,theta%d,a%d,b%d,area%d", i, i, i, i, i, i);
     }
     fprintf(csv, ",proc_ms\n");
+    // more per fish, in a file of its own so that track.csv stays comparable between
+    // versions: the centre of the blob, the middle of the fitted model, and flags
+    FILE* extra = nullptr;
+#ifdef _MSC_VER
+    if (fopen_s(&extra, (outDir + "/extra.csv").c_str(), "w") != 0) extra = nullptr;
+#else
+    extra = fopen((outDir + "/extra.csv").c_str(), "w");
+#endif
+    FILE* cands = nullptr;
+    if (candidatesEvery > 0) {
+#ifdef _MSC_VER
+        if (fopen_s(&cands, (outDir + "/candidates.csv").c_str(), "w") != 0) cands = nullptr;
+#else
+        cands = fopen((outDir + "/candidates.csv").c_str(), "w");
+#endif
+        if (cands) fprintf(cands, "frame,x,y,a,b,area,peak,moving\n");
+    }
+    if (extra) {
+        fprintf(extra, "frame");
+        for (int i = 1; i <= std::max(1, params.numFish); i++) {
+            fprintf(extra, ",cx%d,cy%d,bx%d,by%d,fitted%d,fitq%d,shared%d,axis%d,tail%d,model%d,motion%d,mass%d,vote%d,slow%d,peak%d", i, i, i, i, i, i, i, i, i, i, i, i, i, i, i);
+        }
+        fprintf(extra, "\n");
+    }
 
     struct FrameResult { double time; bool lit; bool all; };
     std::vector<FrameResult> frames;
@@ -316,6 +357,11 @@ int main(int argc, char** argv)
         double t = n / fps;
         auto t0 = std::chrono::steady_clock::now();
         std::vector<FishEllipse> fishes = tracker.trackAll(cropped, t);
+        if (cands && n % candidatesEvery == 0) {
+            for (const FishEllipse& c : tracker.getFrameCandidates()) {
+                fprintf(cands, "%ld,%.1f,%.1f,%.1f,%.1f,%.0f,%.2f,%d\n", n, c.x + cropRect.x, c.y + cropRect.y, c.a, c.b, c.area, c.peak, c.likelihood > 0.5 ? 1 : 0);
+            }
+        }
         if (n >= debugFrom && n <= debugTo) {
             printf("frame %ld:", n);
             for (const FishEllipse& f : fishes) printf(" [%s %.0f,%.0f mask %d]", f.found ? "found" : "none", f.x, f.y, f.maskFrames);
@@ -332,6 +378,17 @@ int main(int argc, char** argv)
             f.y += cropRect.y;
             f.centerX += cropRect.x;
             f.centerY += cropRect.y;
+            f.bodyX += cropRect.x;
+            f.bodyY += cropRect.y;
+        }
+        if (extra) {
+            fprintf(extra, "%ld", n);
+            for (const FishEllipse& f : fishes) {
+                if (f.found) fprintf(extra, ",%.2f,%.2f,%.2f,%.2f,%d,%.3f,%d,%.4f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f", f.centerX, f.centerY, f.bodyX, f.bodyY, f.fitted ? 1 : 0, f.fitQuality, f.shared ? 1 : 0,
+                        f.cueAxis, f.cueTail, f.cueModel, f.cueMotion, f.cueMass, f.headVote, f.slowEvidence, f.peak);
+                else fprintf(extra, ",,,,,,,,,,,,,,,");
+            }
+            fprintf(extra, "\n");
         }
         bool lit = tracker.lastFrameLit();
         int found = 0;
@@ -366,6 +423,8 @@ int main(int argc, char** argv)
         }
     }
     fclose(csv);
+    if (extra) fclose(extra);
+    if (cands) fclose(cands);
 
     // the model of each fish (several fish): outline and features, head to the right, 4 x
     for (int i = 0; i < params.numFish && params.numFish > 1; i++) {
@@ -386,6 +445,7 @@ int main(int argc, char** argv)
         cv::resize(both, both, cv::Size(), 4.0, 4.0, cv::INTER_NEAREST);
         cv::imwrite(outDir + "/model_fish" + std::to_string(i + 1) + ".png", both);
         printf("model of fish %d: %d frames\n", i + 1, tracker.getFishModelFrames(i));
+        if (i == 0) printf("a fish which lay still gave way to something that moved: %d times\n", tracker.getStealCount());
     }
     if (frames.empty()) {
         fprintf(stderr, "no frames read\n");

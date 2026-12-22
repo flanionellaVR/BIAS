@@ -49,6 +49,24 @@ namespace bias
     // distance): a speck of dirt next to where the fish dropped out has to stay for
     // some frames like anything else which appears
     static const double PATH_RESUME_MIN_LIKELIHOOD = 0.2;
+    // fitPosition: the frame of the model is looked for up to this many mask cells from
+    // the centre of the candidate (20 of 120 cells: 0.8 semi-axes), and the place found
+    // is used if the two profiles correlate at least this much there
+    static const int FIT_RANGE_CELLS = 20;
+    static const double FIT_MIN_QUALITY = 0.5;
+    // headSlowTime: the side of the mass counts fully from this many semi-axes off the
+    // centre; before there is a model a frame is learned only once the slow evidence
+    // was gathered for this long (s)
+    // growThreshold: the most a candidate may grow, in its area
+    static const double GROW_MAX_FACTOR = 5.0;
+    // stealAfterStill: for how long a candidate has to have kept moving (s)
+    static const double STEAL_MIN_MOVING = 1.0;
+    // ... how much it has to be like the model of a fish (area, elongation and mask),
+    // and the time between two such moves of one fish (s)
+    static const double STEAL_MIN_LIKELIHOOD = 0.4;
+    static const double STEAL_MIN_INTERVAL = 5.0;
+    static const double HEAD_SLOW_MASS_FULL = 0.1;
+    static const double HEAD_SLOW_MIN_SECONDS = 0.3;
 
     // Mean of img on every step-th pixel of every step-th row of box
     static double gridMean(const cv::Mat& img, cv::Rect box, int step)
@@ -239,9 +257,14 @@ namespace bias
         params.headMotionMinMove = larva.headMotionMinMove;
         params.headFlipTime = larva.headFlipTime;
         params.headFlipThreshold = larva.headFlipThreshold;
+        params.headSlowTime = larva.headSlowTime;
+        params.headSlowTail = larva.headSlowTail;
+        params.headSlowMass = larva.headSlowMass;
+        params.headSlowReverse = larva.headSlowReverse;
         params.minHeadVoteForLearning = larva.minHeadVoteForLearning;
         params.learnNeedsHeadAtStart = larva.learnNeedsHeadAtStart;
         params.positionPoint = larva.positionPoint;
+        params.fitPosition = larva.fitPosition;
         params.fadeRestingFish = larva.fadeRestingFish;
         params.speedScale = larva.speedScale;
         params.lostAfter = larva.lostAfter;
@@ -253,7 +276,15 @@ namespace bias
         params.reflectionDistance = larva.reflectionDistance;
         params.bootstrapMinElongation = larva.bootstrapMinElongation;
         params.likelihoodFromContrast = larva.likelihoodFromContrast;
+        params.growThreshold = larva.growThreshold;
+        params.likelihoodFromPeak = larva.likelihoodFromPeak;
+        params.minPeak = larva.minPeak;
+        params.staticSpotsBlock = larva.staticSpotsBlock;
+        params.shapeSigma = larva.shapeSigma;
         params.pathResumeNear = larva.pathResumeNear;
+        params.bgKeepLost = larva.bgKeepLost;
+        params.bgKeepFollowsLight = larva.bgKeepFollowsLight;
+        params.stealAfterStill = larva.stealAfterStill;
         if (fishType == FISH_TYPE_ADULT) {
             // Adult Danionella seen from above, brighter than the background. No eyes to
             // go by: the head is told by the faint tail, by both masks together and by
@@ -263,16 +294,28 @@ namespace bias
             params.headWeightFeatures = 0.0;
             params.headWeightModel = 2.0;
             params.headWeightEyes = 0.0;
-            params.headWeightMass = 0.0;
             params.headWeightShape = 0.0;
             params.headWeightMotion = 0.7;
             params.headMotionWindow = 0.1;
             params.headWeightContinuity = 0.0;
-            params.headWeightTail = 2.0;
+            // The faint tail is right in two frames of three only, and the bright mass
+            // lies towards the tail in four of five (the swim bladder): they count
+            // little in a single frame and are averaged over 2 s (headSlowTime).
+            // Measured on 19 recordings where the fish swim fast; with 1 s and a
+            // threshold of 0.15 the fish were turned round too often.
+            params.headWeightTail = 0.5;
+            params.headWeightMass = -0.5;
+            params.headSlowTime = 2.0;
+            params.headSlowTail = 1.0;
+            params.headSlowMass = -1.0;
+            params.headSlowReverse = 0.3;
             params.headFlipTime = 0.1;
             params.minHeadVoteForLearning = 0.5;
             params.learnNeedsHeadAtStart = true;
-            params.positionPoint = FISH_POSITION_CENTER;
+            // its faint rear comes and goes above the threshold: the place of the fish
+            // is taken from its bright features, and its head end is reported
+            params.fitPosition = true;
+            params.positionPoint = FISH_POSITION_HEAD;
             params.fadeRestingFish = false;
             // they swim up to 30 pixels per frame at 150 frames per second
             params.speedScale = 2000.0;
@@ -282,7 +325,6 @@ namespace bias
             params.mustMoveWithin = 0.0;
             params.moveToAcquireAfter = 0.0;
             params.pickedUpMustMove = false;
-            params.minFollowFishLikelihood = 0.0;
             params.relearnAfter = 0.0;
             // two fish swim side by side: one of them is not a mirror image of the other
             params.reflectionDistance = 0.0;
@@ -291,9 +333,30 @@ namespace bias
             // a faint fish is missed for single frames: it is taken back at once where
             // it can have swum to, not a frame late
             params.pathResumeNear = true;
+            // a fish which rests and is lost keeps its background for a minute, and the
+            // places kept follow the light
+            params.bgKeepLost = 60.0;
+            params.bgKeepFollowsLight = true;
+            // a fish which has not moved for 2 s gives way to something of the size of a
+            // fish which keeps moving and is no fish yet
+            params.stealAfterStill = 2.0;
             // a faint fish is hardly above the threshold: its contrast says nothing
             // about whether it is the fish
             params.likelihoodFromContrast = false;
+            // ... and only its brightest parts pass the threshold: the candidates are
+            // grown into what passes 0.4 times the threshold around them
+            params.growThreshold = 0.4;
+            // What tells a fish from dirt is its bright ring: the strongest part of a
+            // fish is 2 to 14 times the threshold (1.7 at its faintest), that of a speck
+            // or a smudge below 1.6 to 1.9 in 99 of 100 (measured on four recordings). It counts instead of the mean contrast, a
+            // thing without it is not learned as a fish, and what is followed is
+            // dropped once it is unlike the fish for some seconds, its place with it.
+            params.likelihoodFromPeak = true;
+            params.minPeak = 1.5;
+            params.minFollowFishLikelihood = 0.2;
+            params.staticSpotsBlock = true;
+            // the body found is nearly round where only the ring shows
+            params.shapeSigma = 0.7;
         }
     }
 
@@ -534,7 +597,22 @@ namespace bias
     // towards the frame, so that what does not move fades into the background within
     // about bgFadeTime. The fish is left out. Blending is done at 16 bit, a step is
     // far less than a gray level.
-    void FishTracker::updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<const Candidate*>& fishes)
+    // The place of a fish which keeps its background while the rest follows the scene.
+    // Where a fish keeps its background for as long as it is found (not
+    // fadeRestingFish), the place is as long as the masks of its model: the faint parts
+    // of a resting fish beyond the blob found would otherwise fade into the
+    // background, and the blob found would shrink with them.
+    cv::Rect FishTracker::keepRect(const Candidate& fish, const FishModel& model) const
+    {
+        int pad = std::max(16, cvRound(0.5 * fish.ellipse.a));
+        if (!params_.fadeRestingFish && model.outlineFrames >= MASK_BOOTSTRAP_FRAMES) {
+            pad = std::max(pad, cvRound(0.5 * MASK_WIDTH * model.cellSize));
+        }
+        return cv::Rect(cvRound(fish.originX) - pad, cvRound(fish.originY) - pad,
+                cvRound(fish.blob.cols * fish.scale) + 2 * pad, cvRound(fish.blob.rows * fish.scale) + 2 * pad);
+    }
+
+    void FishTracker::updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<cv::Rect>& places)
     {
         if (params_.bgFadeTime <= 0.0 || bandTime_.empty()) {
             return;
@@ -554,13 +632,7 @@ namespace bias
         // the parts of the band where the fish are keep their background
         std::vector<cv::Rect> fishRects;
         std::vector<cv::Mat> fishBackgrounds;
-        for (const Candidate* fish : fishes) {
-            if (fish == nullptr) {
-                continue;
-            }
-            int pad = std::max(16, cvRound(0.5 * fish->ellipse.a));
-            cv::Rect fishRect(cvRound(fish->originX) - pad, cvRound(fish->originY) - pad,
-                    cvRound(fish->blob.cols * fish->scale) + 2 * pad, cvRound(fish->blob.rows * fish->scale) + 2 * pad);
+        for (cv::Rect fishRect : places) {
             fishRect &= bandRect;
             if (fishRect.area() > 0) {
                 fishRects.push_back(fishRect);
@@ -570,8 +642,25 @@ namespace bias
         cv::Mat frame16;
         frame(bandRect).convertTo(frame16, CV_16U, 256.0);
         cv::Mat band16 = bg16_(bandRect);
+        // bgKeepFollowsLight: how much brighter or darker the band gets outside of the
+        // places kept; these are scaled by as much, so that they follow the light
+        double light = 1.0;
+        cv::Mat elsewhere;
+        if (params_.bgKeepFollowsLight && !fishRects.empty()) {
+            elsewhere = cv::Mat(bandRect.size(), CV_8U, cv::Scalar(255));
+            for (const cv::Rect& r : fishRects) {
+                elsewhere(cv::Rect(r.x - bandRect.x, r.y - bandRect.y, r.width, r.height)).setTo(0);
+            }
+            light = cv::mean(band16, elsewhere)[0];
+        }
         cv::addWeighted(band16, 1.0 - alpha, frame16, alpha, 0.0, band16);
+        if (!elsewhere.empty()) {
+            light = light > 0.0 ? cv::mean(band16, elsewhere)[0] / light : 1.0;
+        }
         for (size_t i = 0; i < fishRects.size(); i++) {
+            if (light != 1.0) {
+                fishBackgrounds[i].convertTo(fishBackgrounds[i], CV_16U, light);
+            }
             fishBackgrounds[i].copyTo(bg16_(fishRects[i]));
         }
         band16.convertTo(bgFull_(bandRect), CV_8U, 1.0 / 256.0);
@@ -612,6 +701,7 @@ namespace bias
         haveTrackTime_ = false;
         lastTrackTime_ = 0.0;
         relearnCount_ = 0;
+        stealCount_ = 0;
         staticSpots_.clear();
         lastLit_ = true;
     }
@@ -638,6 +728,12 @@ namespace bias
         f.framesSinceLearned = f.eyeFramesSinceLearned = 0;
         f.history.clear();
         f.flipEvidence = 0.0;
+        f.haveHeadOffset = false;
+        f.headOffset = 0.0;
+        f.slowEvidence = 0.0;
+        f.slowSeconds = 0.0;
+        f.haveKeepRect = false;
+        f.haveRest = false;
     }
 
     // In a place where something was learned which did not move, while the
@@ -1060,6 +1156,10 @@ namespace bias
             nKeep += nGlobal;
         }
 
+        cv::Mat claimed; // growThreshold: the pixels of the candidates grown so far
+        if (params_.growThreshold > 0.0) {
+            claimed = cv::Mat::zeros(frame.size(), CV_8U);
+        }
         for (size_t k = 0; k < nKeep; k++) {
             int label = blobs[k].second;
             cv::Rect box(stats.at<int>(label, cv::CC_STAT_LEFT), stats.at<int>(label, cv::CC_STAT_TOP),
@@ -1128,6 +1228,13 @@ namespace bias
             if (!ok) {
                 continue;
             }
+            if (params_.growThreshold > 0.0 && candidate.scale == 1.0) {
+                // (at full resolution the blob has the pixels which join its pieces, see mergeCells)
+                bool widened = scale == 1.0 && !refine && params_.mergeCells > 0;
+                if (!growCandidate(frame, widened, claimed, candidate)) {
+                    continue; // a piece of a candidate which was grown before
+                }
+            }
             // contrast: mean difference to the background, relative to the threshold
             if (candidate.scale == 1.0) {
                 cv::Rect region(cvRound(candidate.originX), cvRound(candidate.originY),
@@ -1138,6 +1245,13 @@ namespace bias
                 double meanDiff = cv::mean(diff, candidate.blob)[0];
                 double meanThreshold = cv::mean(thresholdFull_(region), candidate.blob)[0];
                 candidate.contrast = meanThreshold > 0.0 ? meanDiff / meanThreshold : 1.0;
+                // its brightest (or darkest) part: the largest difference over 3 x 3
+                // pixels, relative to the threshold
+                cv::Mat smoothDiff;
+                cv::blur(diff, smoothDiff, cv::Size(3, 3));
+                double peak = 0.0;
+                cv::minMaxLoc(smoothDiff, nullptr, &peak, nullptr, nullptr, candidate.blob);
+                candidate.ellipse.peak = meanThreshold > 0.0 ? peak / meanThreshold : 1.0;
                 if (params_.weightByContrast) {
                     weightFitByContrast(diff, candidate);
                 }
@@ -1146,22 +1260,120 @@ namespace bias
         }
     }
 
+    // Hysteresis (growThreshold): a faint fish shows only its brightest parts above the
+    // threshold. The candidate is grown into the pixels around it (up to growReach)
+    // which pass a lower threshold, growThreshold times the threshold, on the frame
+    // smoothed over 3 x 3 pixels, and which are joined to it. It is then measured as
+    // that larger blob. widened: the blob of the candidate has the pixels added which
+    // join its pieces (mergeCells), and the grown one gets them too, so that both are
+    // measured alike. A candidate which grows to more than GROW_MAX_FACTOR times its
+    // area is no fish growing into its faint body (light on the water does that, at
+    // the walls) and stays as it was. claimed: the pixels of the candidates grown
+    // before; false if this one is a piece of one of them.
+    bool FishTracker::growCandidate(const cv::Mat& frame, bool widened, cv::Mat& claimed, Candidate& candidate) const
+    {
+        const cv::Rect image(0, 0, frame.cols, frame.rows);
+        cv::Rect seedRect(cvRound(candidate.originX), cvRound(candidate.originY), candidate.blob.cols, candidate.blob.rows);
+        if ((seedRect & image) != seedRect) {
+            return true;
+        }
+        // the pixels of the candidate which pass the threshold itself
+        cv::Mat seed;
+        compareFull(frame(seedRect), lowerFull_(seedRect), upperFull_(seedRect), params_.fishVsBgMode, seed);
+        cv::bitwise_and(seed, candidate.blob, seed);
+        const int seedArea = cv::countNonZero(seed);
+        if (seedArea == 0) {
+            return true;
+        }
+        cv::Mat taken;
+        cv::bitwise_and(seed, claimed(seedRect), taken);
+        if (2 * cv::countNonZero(taken) > seedArea) {
+            return false;
+        }
+        const int pad = std::max(1, cvRound(params_.growReach));
+        cv::Rect box(seedRect.x - pad, seedRect.y - pad, seedRect.width + 2 * pad, seedRect.height + 2 * pad);
+        box &= image;
+        cv::Mat smooth, less;
+        cv::blur(frame(box), smooth, cv::Size(3, 3));
+        thresholdFull_(box).convertTo(less, CV_8U, 1.0 - std::min(1.0, params_.growThreshold)); // how much lower the threshold is
+        cv::Mat low = cv::Mat::zeros(box.size(), CV_8U);
+        if (params_.fishVsBgMode != FISH_DARKER_THAN_BG) {
+            cv::Mat bound, above;
+            cv::subtract(upperFull_(box), less, bound);
+            cv::compare(smooth, bound, above, cv::CMP_GT);
+            cv::bitwise_or(low, above, low);
+        }
+        if (params_.fishVsBgMode != FISH_BRIGHTER_THAN_BG) {
+            cv::Mat bound, below;
+            cv::add(lowerFull_(box), less, bound);
+            cv::compare(smooth, bound, below, cv::CMP_LT);
+            cv::bitwise_or(low, below, low);
+        }
+        if (!roiOutside_.empty()) {
+            low.setTo(0, roiOutside_(box));
+        }
+        const cv::Rect inBox(seedRect.x - box.x, seedRect.y - box.y, seedRect.width, seedRect.height);
+        cv::Mat lowSeed = low(inBox);
+        cv::bitwise_or(lowSeed, seed, lowSeed);
+        // what is joined to the seed
+        cv::Mat labels;
+        const int n = cv::connectedComponents(low, labels, 8, CV_32S);
+        std::vector<uchar> joined(n, 0);
+        for (int y = 0; y < seed.rows; y++) {
+            const uchar* s = seed.ptr<uchar>(y);
+            const int* l = labels.ptr<int>(y + inBox.y) + inBox.x;
+            for (int x = 0; x < seed.cols; x++) {
+                if (s[x]) joined[l[x]] = 1;
+            }
+        }
+        cv::Mat grown(box.size(), CV_8U);
+        for (int y = 0; y < grown.rows; y++) {
+            uchar* g = grown.ptr<uchar>(y);
+            const int* l = labels.ptr<int>(y);
+            for (int x = 0; x < grown.cols; x++) {
+                g[x] = (l[x] > 0 && joined[l[x]]) ? 255 : 0;
+            }
+        }
+        cv::Mat shape = grown;
+        if (widened) {
+            int size = 2 * params_.mergeCells + 1;
+            cv::dilate(grown, shape, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(size, size)));
+        }
+        const int area = cv::countNonZero(shape);
+        const double maxArea = maxCandidateArea();
+        Candidate fitted;
+        if (area > GROW_MAX_FACTOR * candidate.ellipse.area || (maxArea > 0.0 && area > maxArea)
+                || !fitBlob(shape, cv::boundingRect(shape), 255, area, 1.0, cv::Point(2 * box.x, 2 * box.y), fitted)) {
+            // as it was
+            cv::Mat view = claimed(seedRect);
+            cv::bitwise_or(view, seed, view);
+            return true;
+        }
+        candidate = fitted;
+        cv::Mat view = claimed(box);
+        cv::bitwise_or(view, grown, view);
+        return true;
+    }
+
     // The pixels of a candidate in the frame of the fish mask: with theta
     // pointing to the right. aligned is MASK_HEIGHT x MASK_WIDTH, 255 where the
     // candidate is.
-    void FishTracker::sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const
+    void FishTracker::sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned,
+            double shift) const
     {
         aligned.create(MASK_HEIGHT, MASK_WIDTH, CV_8U);
         const double c = std::cos(theta);
         const double s = std::sin(theta);
+        const double x0 = candidate.ellipse.x + shift * c;
+        const double y0 = candidate.ellipse.y + shift * s;
         const cv::Mat& blob = candidate.blob;
         for (int v = 0; v < MASK_HEIGHT; v++) {
             uchar* row = aligned.ptr<uchar>(v);
             double across = (v - MASK_HEIGHT / 2 + 0.5) * cellSize;
             for (int u = 0; u < MASK_WIDTH; u++) {
                 double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * cellSize;
-                double px = candidate.ellipse.x + along * c - across * s;
-                double py = candidate.ellipse.y + along * s + across * c;
+                double px = x0 + along * c - across * s;
+                double py = y0 + along * s + across * c;
                 int bx = cvRound((px - candidate.originX) / candidate.scale);
                 int by = cvRound((py - candidate.originY) / candidate.scale);
                 bool inside = bx >= 0 && by >= 0 && bx < blob.cols && by < blob.rows;
@@ -1194,7 +1406,8 @@ namespace bias
     // The difference to the background of a candidate in the frame of the fish mask
     // (see sampleAligned), 0 outside of the blob, divided by its mean over the blob.
     // False without the difference (blob not at full resolution).
-    bool FishTracker::sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const
+    bool FishTracker::sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned,
+            double shift) const
     {
         if (candidate.diff.empty() || candidate.scale != 1.0) {
             return false;
@@ -1202,6 +1415,8 @@ namespace bias
         aligned.create(MASK_HEIGHT, MASK_WIDTH, CV_32F);
         const double c = std::cos(theta);
         const double s = std::sin(theta);
+        const double x0 = candidate.ellipse.x + shift * c;
+        const double y0 = candidate.ellipse.y + shift * s;
         const cv::Mat& blob = candidate.blob;
         const cv::Mat& diff = candidate.diff;
         double sum = 0.0;
@@ -1211,8 +1426,8 @@ namespace bias
             double across = (v - MASK_HEIGHT / 2 + 0.5) * cellSize;
             for (int u = 0; u < MASK_WIDTH; u++) {
                 double along = (u - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * cellSize;
-                double px = candidate.ellipse.x + along * c - across * s;
-                double py = candidate.ellipse.y + along * s + across * c;
+                double px = x0 + along * c - across * s;
+                double py = y0 + along * s + across * c;
                 int bx = cvRound(px - candidate.originX);
                 int by = cvRound(py - candidate.originY);
                 bool inside = bx >= 0 && by >= 0 && bx < blob.cols && by < blob.rows && blob.at<uchar>(by, bx);
@@ -1239,6 +1454,56 @@ namespace bias
         return norm > 0.0 ? dot / norm : 0.0;
     }
 
+    // Where a fish lies along its axis (fitPosition). The centre of its blob moves
+    // along the fish as its faint rear comes and goes above the threshold; its bright
+    // features do not. The feature mask of the model and the candidate are each summed
+    // across the fish (a profile along it), and the candidate is shifted to where the
+    // two agree best. shift: how far the frame of the model lies from the centre of the
+    // candidate, towards theta (pixels). quality: their correlation there (0 to 1).
+    bool FishTracker::fitAlong(const Candidate& candidate, const FishModel& model, double theta,
+            double& shift, double& quality) const
+    {
+        cv::Mat gray;
+        if (model.featureFrames < MIN_GRAY_MASK_FRAMES || !sampleAlignedGray(candidate, theta, model.cellSize, gray)) {
+            return false;
+        }
+        double pc[MASK_WIDTH], pm[MASK_WIDTH];
+        double normC = 0.0, normM = 0.0;
+        for (int u = 0; u < MASK_WIDTH; u++) {
+            pc[u] = pm[u] = 0.0;
+            for (int v = 0; v < MASK_HEIGHT; v++) {
+                pc[u] += gray.at<float>(v, u);
+                pm[u] += model.features.at<float>(v, u);
+            }
+            normC += pc[u] * pc[u];
+            normM += pm[u] * pm[u];
+        }
+        if (normC <= 0.0 || normM <= 0.0) {
+            return false;
+        }
+        const double norm = std::sqrt(normC * normM);
+        double corr[2 * FIT_RANGE_CELLS + 1];
+        int best = 0;
+        for (int k = -FIT_RANGE_CELLS; k <= FIT_RANGE_CELLS; k++) {
+            double dot = 0.0;
+            for (int u = std::max(0, -k); u < std::min(MASK_WIDTH, MASK_WIDTH - k); u++) {
+                dot += pc[u + k] * pm[u];
+            }
+            corr[k + FIT_RANGE_CELLS] = dot / norm;
+            if (corr[k + FIT_RANGE_CELLS] > corr[best]) best = k + FIT_RANGE_CELLS;
+        }
+        double cells = best - FIT_RANGE_CELLS;
+        if (best > 0 && best < 2 * FIT_RANGE_CELLS) {
+            // between the cells: the top of the parabola through the best and its neighbours
+            double l = corr[best - 1], m = corr[best], r = corr[best + 1];
+            double bend = l - 2.0 * m + r;
+            if (bend < 0.0) cells += 0.5 * (l - r) / bend;
+        }
+        shift = cells * model.cellSize;
+        quality = corr[best];
+        return true;
+    }
+
     // Likelihoods of a candidate for one fish: how much it is like that fish
     void FishTracker::scoreCandidate(const FishTrack& f, Candidate& candidate, double timeStamp) const
     {
@@ -1249,6 +1514,14 @@ namespace bias
         double likelihoodContrast = 1.0;
         if (candidate.scale == 1.0 && params_.likelihoodFromContrast) {
             likelihoodContrast = std::min(1.0, std::max(0.0, 1.0 - std::exp(-(candidate.contrast - 0.5))));
+        }
+        if (candidate.scale == 1.0 && params_.likelihoodFromPeak && model.peakFrames > 0 && ell.peak > 0.0) {
+            // its strongest part is as strong as that of the fish: a speck of dirt or a
+            // faint smudge is much weaker (stronger than the fish does not count against it)
+            double d = (std::log(ell.peak) - model.meanLogPeak) / std::max(1e-6, params_.peakSigma);
+            if (d < 0.0) {
+                likelihoodContrast *= std::exp(-0.5 * d * d);
+            }
         }
 
         double likelihoodArea = 1.0;
@@ -1261,9 +1534,22 @@ namespace bias
             double dElongation = (std::log(elongation) - model.meanLogElongation) / params_.shapeSigma;
             likelihoodElongation = std::exp(-0.5 * dElongation * dElongation);
 
+            // fitPosition: the masks are compared where the features of the candidate
+            // lie on those of the model, for either end as the head
+            candidate.fitKeep = candidate.fitFlip = false;
+            candidate.fitShiftKeep = candidate.fitShiftFlip = 0.0;
+            candidate.fitQualityKeep = candidate.fitQualityFlip = 0.0;
+            if (params_.fitPosition && model.outlineFrames >= MASK_BOOTSTRAP_FRAMES) {
+                candidate.fitKeep = fitAlong(candidate, model, ell.theta, candidate.fitShiftKeep, candidate.fitQualityKeep)
+                        && candidate.fitQualityKeep >= FIT_MIN_QUALITY;
+                candidate.fitFlip = fitAlong(candidate, model, ell.theta + FISH_PI, candidate.fitShiftFlip, candidate.fitQualityFlip)
+                        && candidate.fitQualityFlip >= FIT_MIN_QUALITY;
+                if (!candidate.fitKeep) candidate.fitShiftKeep = 0.0;
+                if (!candidate.fitFlip) candidate.fitShiftFlip = 0.0;
+            }
             cv::Mat aligned, flipped;
-            sampleAligned(candidate, ell.theta, model.cellSize, aligned);
-            sampleAligned(candidate, ell.theta + FISH_PI, model.cellSize, flipped); // the head at theta + pi (the mask is not centred: sampled again)
+            sampleAligned(candidate, ell.theta, model.cellSize, aligned, candidate.fitShiftKeep);
+            sampleAligned(candidate, ell.theta + FISH_PI, model.cellSize, flipped, candidate.fitShiftFlip); // the head at theta + pi (the mask is not centred: sampled again)
             candidate.simKeep = maskSimilarity(aligned, model.outline);
             candidate.simFlip = maskSimilarity(flipped, model.outline);
             candidate.likelihoodMask = std::max(candidate.simKeep, candidate.simFlip);
@@ -1271,8 +1557,8 @@ namespace bias
         candidate.haveGray = false;
         if (model.featureFrames >= MIN_GRAY_MASK_FRAMES) {
             cv::Mat gray, grayFlipped;
-            if (sampleAlignedGray(candidate, ell.theta, model.cellSize, gray)
-                    && sampleAlignedGray(candidate, ell.theta + FISH_PI, model.cellSize, grayFlipped)) {
+            if (sampleAlignedGray(candidate, ell.theta, model.cellSize, gray, candidate.fitShiftKeep)
+                    && sampleAlignedGray(candidate, ell.theta + FISH_PI, model.cellSize, grayFlipped, candidate.fitShiftFlip)) {
                 candidate.grayKeep = graySimilarity(gray, model.features);
                 candidate.grayFlip = graySimilarity(grayFlipped, model.features);
                 candidate.haveGray = true;
@@ -1399,9 +1685,10 @@ namespace bias
                 t = &tracklets_[nearest];
             }
             else {
-                started.push_back(Tracklet{e.x, e.y, timeStamp, {}});
+                started.push_back(Tracklet{e.x, e.y, timeStamp, {}, timeStamp});
                 t = &started.back();
             }
+            c.followedFor = timeStamp - t->firstTime;
             t->x = e.x;
             t->y = e.y;
             t->lastTime = timeStamp;
@@ -1499,6 +1786,8 @@ namespace bias
             // where the fish was lost it may show again in place: that is the same fish
             bool whereLost = std::hypot(c.ellipse.x - f.lastFoundX, c.ellipse.y - f.lastFoundY) <= params_.reachSlack;
             if (f.acquiring && !whereLost && (!c.moving || inStaticSpot(c, timeStamp))) continue;
+            // staticSpotsBlock: where something was dropped as not the fish, nothing is taken
+            if (params_.staticSpotsBlock && inStaticSpot(c, timeStamp)) continue;
             mine.push_back(c);
             origin.push_back((int)k);
         }
@@ -1597,6 +1886,7 @@ namespace bias
             std::vector<int> fishLikeOrigin;
             for (size_t k = 0; k < candidates.size(); k++) {
                 if (haveKnownArea_ && likeKnownFish(candidates[k]) < std::exp(-1.0)) continue;
+                if (params_.minPeak > 0.0 && candidates[k].scale == 1.0 && candidates[k].ellipse.peak < params_.minPeak) continue;
                 if (fishLikeForBootstrap(candidates[k]) && !inStaticSpot(candidates[k], timeStamp)) {
                     fishLike.push_back(std::move(candidates[k]));
                     fishLikeOrigin.push_back(origin[k]);
@@ -1804,15 +2094,114 @@ namespace bias
         }
     }
 
+    // The masks of a model turned round: for a fish whose head was taken for its tail.
+    // The frame of the masks reaches further behind the centre than ahead of it, so
+    // the far rear of the turned model is not known (0) and is learned again.
+    void FishTracker::reverseModel(FishModel& model) const
+    {
+        const int shift = cvRound(2.0 * MASK_SHIFT_CELLS); // cell u lies at u + this from the mirror of cell 0
+        for (cv::Mat* mask : { &model.outline, &model.features }) {
+            if (mask->empty()) continue;
+            cv::Mat turned = cv::Mat::zeros(mask->size(), mask->type());
+            for (int v = 0; v < MASK_HEIGHT; v++) {
+                for (int u = 0; u < MASK_WIDTH; u++) {
+                    int from = MASK_WIDTH - 1 - u - shift;
+                    if (from >= 0 && from < MASK_WIDTH) {
+                        turned.at<float>(v, u) = mask->at<float>(MASK_HEIGHT - 1 - v, from);
+                    }
+                }
+            }
+            *mask = turned;
+        }
+        model.eyesAlongMean = -model.eyesAlongMean;
+        model.eyesAcrossMean = -model.eyesAcrossMean;
+    }
+
+    // stealAfterStill: what is followed as a fish may be something else which looks
+    // like one and lies still (a clump of dirt at the wall), while the fish swims
+    // elsewhere, out of its reach. A candidate which no fish took, which is of the
+    // size of a fish, far from all fish found, like the model of a fish, and which has
+    // kept moving for STEAL_MIN_MOVING seconds, is taken by the fish which has lain
+    // still longest (at least stealAfterStill). A fish which rests is not moved by this as long as
+    // every other thing that moves is a fish already.
+    void FishTracker::giveWayToMovers(std::vector<Pick>& picks, const std::vector<Candidate>& all, double timeStamp)
+    {
+        const int nFish = (int)picks.size();
+        std::vector<bool> taken(all.size(), false);
+        for (const Pick& p : picks) {
+            if (p.best >= 0) taken[p.origin[p.best]] = true;
+        }
+        for (size_t k = 0; k < all.size(); k++) {
+            const Candidate& c = all[k];
+            if (taken[k] || !c.moving || c.followedFor < STEAL_MIN_MOVING) continue;
+            if (haveKnownArea_ ? likeKnownFish(c) < std::exp(-1.0) : !fishLikeForBootstrap(c)) continue;
+            // not a piece or a mirror image of a fish which is found
+            bool apart = true;
+            for (int j = 0; j < nFish && apart; j++) {
+                if (picks[j].best < 0) continue;
+                const FishEllipse& e = picks[j].mine[picks[j].best].ellipse;
+                apart = std::hypot(e.x - c.ellipse.x, e.y - c.ellipse.y) > params_.learnClearance * std::max(1.0, std::max(e.a, c.ellipse.a));
+            }
+            if (!apart) continue;
+            int still = -1;
+            for (int j = 0; j < nFish; j++) {
+                const FishTrack& f = fish_[j];
+                if (picks[j].best < 0 || !f.haveRest || timeStamp - f.restSince < params_.stealAfterStill) continue;
+                if (f.lastStealTime >= 0.0 && timeStamp - f.lastStealTime < STEAL_MIN_INTERVAL) continue;
+                if (still < 0 || f.restSince < fish_[still].restSince) still = j;
+            }
+            if (still < 0) continue;
+            // ... and it has to look like a fish: like the model of one of them (light
+            // on the water moves too, and is of any shape)
+            bool fishLike = false;
+            for (int j = 0; j < nFish && !fishLike; j++) {
+                if (fish_[j].model.outlineFrames < MASK_BOOTSTRAP_FRAMES) continue;
+                Candidate probe = c;
+                scoreCandidate(fish_[j], probe, timeStamp);
+                const FishEllipse& pe = probe.ellipse;
+                fishLike = pe.likelihoodContrast * pe.likelihoodArea * pe.likelihoodElongation * probe.likelihoodMask >= STEAL_MIN_LIKELIHOOD;
+            }
+            if (!fishLike) continue;
+            FishTrack& f = fish_[still];
+            Pick& p = picks[still];
+            const FishEllipse& old = p.mine[p.best].ellipse;
+            staticSpots_.push_back({old.x, old.y, 2.0 * old.a, timeStamp});
+            f.lastStealTime = timeStamp;
+            Candidate mover = c;
+            scoreCandidate(f, mover, timeStamp);
+            p.mine.push_back(mover);
+            p.origin.push_back((int)k);
+            p.best = (int)p.mine.size() - 1;
+            p.shared = false;
+            // it is somewhere else now: nothing of where it was and how it lay counts
+            f.pathStates.clear();
+            f.pathInit = false;
+            f.pathMissCost = 0.0;
+            f.havePrev = false;
+            f.history.clear();
+            f.flipEvidence = 0.0;
+            f.slowEvidence = 0.0;
+            f.slowSeconds = 0.0;
+            f.haveRest = false;
+            f.haveHeadOffset = false;
+            f.pickedUp = false;
+            taken[k] = true;
+            stealCount_++;
+        }
+    }
+
     // Head or tail: the votes for the end theta of the axis of the fish (positive) or
     // the other end (negative), see the head weights of FishTrackParams. flip: the head
     // is at the other end. scored: the candidate has the likelihoods of this fish (not
     // one half of a shared candidate). followed: the fish was found not long ago.
     double FishTracker::headVote(FishTrack& f, const Candidate& fish, bool scored, bool useMask, bool followed,
-            const cv::Mat& frame, double timeStamp, bool& flip) const
+            const cv::Mat& frame, double timeStamp, bool& flip, HeadCues& cues) const
     {
         const FishEllipse& e = fish.ellipse;
         double vote = 0.0;
+        cues = HeadCues();
+        cues.axis = e.theta;
+        if (fish.haveDarkShift) cues.mass = fish.darkShift;
         if (scored && useMask) {
             vote += params_.headWeightOutline * (fish.simKeep - fish.simFlip);
         }
@@ -1827,7 +2216,8 @@ namespace bias
                 turned = 0.5 * (turned + std::max(0.0, fish.grayFlip));
             }
             double full = std::max(1e-6, params_.headModelVoteFull);
-            vote += params_.headWeightModel * std::max(-1.0, std::min(1.0, (keep - turned) / full));
+            cues.model = std::max(-1.0, std::min(1.0, (keep - turned) / full));
+            vote += params_.headWeightModel * cues.model;
         }
         if (fish.haveEyes && params_.headWeightEyes != 0.0) {
             vote += fish.eyesAlong > 0.0 ? params_.headWeightEyes : -params_.headWeightEyes;
@@ -1849,7 +2239,8 @@ namespace bias
                 double dy = e.y - then.y;
                 double moved = std::hypot(dx, dy);
                 if (moved > params_.headMotionMinMove * std::max(1.0, e.a)) {
-                    vote += params_.headWeightMotion * (dx * std::cos(e.theta) + dy * std::sin(e.theta)) / moved;
+                    cues.motion = (dx * std::cos(e.theta) + dy * std::sin(e.theta)) / moved;
+                    vote += params_.headWeightMotion * cues.motion;
                 }
             }
         }
@@ -1866,7 +2257,8 @@ namespace bias
             vote += params_.headWeightContinuity * std::cos(e.theta - f.prevTheta);
         }
         if (params_.headWeightTail != 0.0) {
-            vote += params_.headWeightTail * tailVote(frame, e.centerX, e.centerY, e.theta, e.a);
+            cues.tail = tailVote(frame, e.centerX, e.centerY, e.theta, e.a);
+            vote += params_.headWeightTail * cues.tail;
         }
 
         flip = vote < 0.0;
@@ -1899,7 +2291,7 @@ namespace bias
     // head, what is learned from the frame, and the point reported. keep: the
     // candidates which keep their background.
     FishEllipse FishTracker::finishFor(int index, std::vector<Pick>& picks, const cv::Mat& frame, double timeStamp,
-            double dt, std::vector<const Candidate*>& keep)
+            double dt, std::vector<cv::Rect>& keep)
     {
         FishTrack& f = fish_[index];
         FishModel& model = f.model;
@@ -1976,12 +2368,27 @@ namespace bias
             f.pickedUpPath.clear();
             f.fishLikelihoodTime = -1.0;
             f.lastFoundTime = timeStamp - params_.moveToAcquireAfter - 1.0;
+            if (params_.staticSpotsBlock) {
+                // the fish is somewhere else: its paths do not go on from here
+                f.pathStates.clear();
+                f.pathInit = false;
+                f.pathMissCost = 0.0;
+                f.havePrev = false;
+                f.haveRest = false;
+            }
             return none;
         }
         f.haveFound = true;
         f.lastFoundTime = timeStamp;
         f.lastFoundX = result.x;
         f.lastFoundY = result.y;
+        // since when it has lain where it is (stealAfterStill)
+        if (!f.haveRest || std::hypot(result.x - f.restX, result.y - f.restY) > std::max(params_.movedRadius, 0.3 * result.a)) {
+            f.haveRest = true;
+            f.restX = result.x;
+            f.restY = result.y;
+            f.restSince = timeStamp;
+        }
         if (insideTank(result.x, result.y) && !wall) {
             // how dark the fish is inside the tank, over about the last hundred such frames
             f.meanInsideContrast = f.haveInsideContrast ? 0.99 * f.meanInsideContrast + 0.01 * fish.contrast : fish.contrast;
@@ -1996,7 +2403,14 @@ namespace bias
             f.history.clear();
         }
         bool flip = false;
-        const double vote = headVote(f, fish, scored, useMask, followed, frame, timeStamp, flip);
+        HeadCues cues;
+        const double vote = headVote(f, fish, scored, useMask, followed, frame, timeStamp, flip, cues);
+        result.cueAxis = cues.axis;
+        result.cueTail = cues.tail;
+        result.cueModel = cues.model;
+        result.cueMotion = cues.motion;
+        result.cueMass = cues.mass;
+        result.headVote = vote;
         if (params_.headMotionWindow > 0.0) {
             f.history.emplace_back(result.x, result.y, timeStamp);
             while (f.history.size() > 1 && timeStamp - f.history.front().z > params_.headMotionWindow) {
@@ -2008,7 +2422,52 @@ namespace bias
         }
         result.theta = std::remainder(result.theta, 2.0 * FISH_PI);
         // how much the votes of this frame agree with the heading
-        const double agreement = flip ? -vote : vote;
+        double agreement = flip ? -vote : vote;
+
+        // The slow evidence for the head (headSlowTime): the cues which do not depend
+        // on the model, the faint tail and the side the mass lies on, are wrong in many
+        // single frames but right on average. Their running mean is kept relative to
+        // the heading of the fish. If it speaks against the heading, the model was
+        // learned the wrong way round (or the heading got stuck): both are turned.
+        bool reversed = false;
+        if (params_.headSlowTime > 0.0) {
+            if (!followed) {
+                f.slowEvidence = 0.0;
+                f.slowSeconds = 0.0;
+            }
+            else if (std::cos(result.theta - f.prevTheta) < 0.0) {
+                f.slowEvidence = -f.slowEvidence; // the heading turned: the evidence is relative to it
+            }
+            const double rel = flip ? -1.0 : 1.0; // the cues are for the end cues.axis
+            const double massSide = std::max(-1.0, std::min(1.0, cues.mass / HEAD_SLOW_MASS_FULL));
+            const double evidence = rel * (params_.headSlowTail * cues.tail + params_.headSlowMass * massSide);
+            const double step = followed ? std::max(0.0, std::min(0.1, timeStamp - f.prevTime)) : 0.0;
+            const double alpha = 1.0 - std::exp(-step / params_.headSlowTime);
+            f.slowEvidence += alpha * (evidence - f.slowEvidence);
+            f.slowSeconds += step;
+            if (f.slowSeconds >= params_.headSlowTime && f.slowEvidence < -params_.headSlowReverse) {
+                reversed = true;
+                flip = !flip;
+                result.theta = std::remainder(result.theta + FISH_PI, 2.0 * FISH_PI);
+                f.slowEvidence = -f.slowEvidence;
+                f.flipEvidence = 0.0;
+                f.haveHeadOffset = false;
+                reverseModel(model);
+                agreement = 0.0; // nothing is learned from the frame the fish is turned in
+            }
+        }
+        result.slowEvidence = f.slowEvidence;
+
+        // where the fish lies along its axis: the frame of its model on the candidate
+        double fitShift = 0.0;
+        bool fitted = false;
+        if (params_.fitPosition && scored && useMask) {
+            // as it was found for this end as the head when the candidate was compared
+            fitted = flip ? fish.fitFlip : fish.fitKeep;
+            fitShift = flip ? fish.fitShiftFlip : fish.fitShiftKeep;
+            result.fitQuality = flip ? fish.fitQualityFlip : fish.fitQualityKeep;
+        }
+        result.fitted = fitted;
 
         // learn from this frame
         bool good = params_.learnFromContinuity
@@ -2016,7 +2475,13 @@ namespace bias
                 : fish.likelihood >= params_.maskUpdateLikelihood;
         bool turnedAround = f.havePrev && timeStamp > f.prevTime && timeStamp - f.prevTime < MAX_GAP_FOR_HEAD_CONTINUITY
                 && std::cos(result.theta - f.prevTheta) < 0.0;
-        bool headSure = agreement >= params_.minHeadVoteForLearning && !turnedAround;
+        bool headSure = agreement >= params_.minHeadVoteForLearning && !turnedAround && !reversed;
+        if (params_.headSlowTime > 0.0) {
+            // ... and the slow evidence must not speak against the heading; before there
+            // is a model it has to speak for it
+            headSure = headSure && (useMask ? f.slowEvidence >= 0.0
+                    : (f.slowSeconds >= HEAD_SLOW_MIN_SECONDS && f.slowEvidence >= params_.headSlowReverse));
+        }
         // not from one half of a shared candidate, nor with another fish near it
         bool alone = scored;
         for (int j = 0; j < (int)picks.size() && alone; j++) {
@@ -2038,7 +2503,7 @@ namespace bias
                 f.stillSinceTime = timeStamp;
             }
             cv::Mat aligned, alignedFloat;
-            sampleAligned(fish, result.theta, model.cellSize, aligned);
+            sampleAligned(fish, result.theta, model.cellSize, aligned, fitShift);
             aligned.convertTo(alignedFloat, CV_32F, 1.0 / 255.0);
             double alpha = 1.0 / std::min(model.outlineFrames + 1, params_.maskAdaptFrames);
             cv::addWeighted(model.outline, 1.0 - alpha, alignedFloat, alpha, 0.0, model.outline);
@@ -2047,8 +2512,13 @@ namespace bias
             model.meanLogArea = (1.0 - alpha) * model.meanLogArea + alpha * logArea;
             model.meanLogElongation = (1.0 - alpha) * model.meanLogElongation + alpha * logElongation;
             model.outlineFrames++;
+            if (fish.ellipse.peak > 0.0) {
+                double peakAlpha = 1.0 / std::min(model.peakFrames + 1, params_.maskAdaptFrames);
+                model.meanLogPeak = (1.0 - peakAlpha) * model.meanLogPeak + peakAlpha * std::log(fish.ellipse.peak);
+                model.peakFrames++;
+            }
             cv::Mat gray;
-            if (sampleAlignedGray(fish, result.theta, model.cellSize, gray)) {
+            if (sampleAlignedGray(fish, result.theta, model.cellSize, gray, fitShift)) {
                 if (model.featureFrames == 0) {
                     model.features = cv::Mat::zeros(MASK_HEIGHT, MASK_WIDTH, CV_32F);
                 }
@@ -2112,7 +2582,10 @@ namespace bias
             f.anchorTime = timeStamp;
         }
         if (!params_.fadeRestingFish || timeStamp - f.anchorTime < params_.bgFadeTime) {
-            keep.push_back(&whole);
+            f.keepRect = keepRect(whole, model);
+            f.keepTime = timeStamp;
+            f.haveKeepRect = true;
+            keep.push_back(f.keepRect);
         }
 
         // only a sure fish is where the next one is looked for: a doubtful one which
@@ -2129,6 +2602,9 @@ namespace bias
         // The point of the fish which is reported
         const double c = std::cos(result.theta), s = std::sin(result.theta);
         const double a = std::max(1.0, result.a);
+        // the middle of the frame of its model (fitPosition), else the centre of its mass
+        result.bodyX = result.x + fitShift * c;
+        result.bodyY = result.y + fitShift * s;
         if (params_.positionPoint == FISH_POSITION_EYES) {
             // between its eyes. Where they are not seen, where they were within the fish
             // (along and across its axis) while they were seen.
@@ -2155,17 +2631,21 @@ namespace bias
             }
         }
         else if (params_.positionPoint == FISH_POSITION_HEAD) {
-            // its head end: the front end of its outline mask laid on the fish; before
-            // there is a mask, the front end of the ellipse
-            double front = a;
-            if (model.outlineFrames >= MASK_BOOTSTRAP_FRAMES) {
+            // Its head end: the front end of its outline mask, laid on the fish where
+            // its features are (fitPosition). Where the mask could not be laid on it in
+            // this frame, as far ahead of the centre as it last was; before there is a
+            // mask, the front end of the ellipse.
+            double front = f.haveHeadOffset ? f.headOffset : a;
+            if (useMask && (fitted || !params_.fitPosition)) {
                 for (int u = MASK_WIDTH - 1; u >= 0; u--) {
                     double most = 0.0;
                     for (int v = 0; v < MASK_HEIGHT; v++) {
                         most = std::max(most, (double)model.outline.at<float>(v, u));
                     }
                     if (most >= 0.5) {
-                        front = (u - MASK_WIDTH / 2 + 1.0 + MASK_SHIFT_CELLS) * model.cellSize;
+                        front = fitShift + (u - MASK_WIDTH / 2 + 1.0 + MASK_SHIFT_CELLS) * model.cellSize;
+                        f.headOffset = front;
+                        f.haveHeadOffset = true;
                         break;
                     }
                 }
@@ -2215,7 +2695,7 @@ namespace bias
         findCandidates(frame, mask_, scale, offset, minAreaMask, refine, timeStamp, candidates);
         // which candidates are seen to move (all of them, before any is dropped), and
         // without the mirror images in the glass
-        if (params_.moveToAcquireAfter > 0.0) {
+        if (params_.moveToAcquireAfter > 0.0 || params_.stealAfterStill > 0.0) {
             followCandidates(candidates, timeStamp);
         }
         dropReflections(candidates);
@@ -2223,6 +2703,12 @@ namespace bias
         haveTrackTime_ = true;
         lastTrackTime_ = timeStamp;
         lastCandidates_.clear();
+        frameCandidates_.clear();
+        for (const Candidate& c : candidates) {
+            FishEllipse e = c.ellipse;
+            e.likelihood = c.moving ? 1.0 : 0.0; // for tests: seen to move
+            frameCandidates_.push_back(e);
+        }
 
         // 3. each fish chooses among the candidates it can be; where two chose the
         // same one, the choice is made for all of them together
@@ -2273,11 +2759,25 @@ namespace bias
             }
         }
 
+        if (params_.stealAfterStill > 0.0) {
+            giveWayToMovers(picks, candidates, timeStamp);
+        }
+
         // 4. the fish found, and what is learned from the frame
-        std::vector<const Candidate*> keep;
+        std::vector<cv::Rect> keep;
         for (int i = 0; i < nFish; i++) {
             if (picks[i].best >= 0) {
                 results[i] = finishFor(i, picks, frame, timeStamp, dt, keep);
+            }
+        }
+        if (params_.bgKeepLost > 0.0) {
+            // a fish which is not found keeps the background where it was last found for
+            // a while: one which rests there would fade into it, and never be found again
+            for (int i = 0; i < nFish; i++) {
+                const FishTrack& f = fish_[i];
+                if (!results[i].found && f.haveKeepRect && timeStamp >= f.keepTime && timeStamp - f.keepTime <= params_.bgKeepLost) {
+                    keep.push_back(f.keepRect);
+                }
             }
         }
         updateBackground(frame, timeStamp, keep);

@@ -296,6 +296,18 @@ namespace bias
         // seconds) exceeds headFlipThreshold.
         double headFlipTime = 0.0;
         double headFlipThreshold = 0.8;
+        // The slow evidence for the head: the running mean, over about headSlowTime
+        // seconds, of the cues which do not depend on the model: headSlowTail times the
+        // tail vote plus headSlowMass times the side the mass lies on (-1 to 1; a
+        // negative headSlowMass: the mass lies towards the tail). It is kept relative to
+        // the heading. Below -headSlowReverse the fish is turned round, and its model
+        // with it: a model learned with head and tail swapped would otherwise keep
+        // voting for itself. A frame is learned only while the evidence does not speak
+        // against the heading. 0: off.
+        double headSlowTime = 0.0;
+        double headSlowTail = 1.0;
+        double headSlowMass = 0.0;
+        double headSlowReverse = 0.15;
         // A frame is learned only if the votes agree with the heading by at least this
         // much, and the fish did not turn around against the frame before ...
         double minHeadVoteForLearning = 0.3;
@@ -304,16 +316,52 @@ namespace bias
         // Several fish: a frame is learned only if no other fish is within this many
         // semi-axes (their pixels would get into the model)
         double learnClearance = 6.0;
+        // Hysteresis: a candidate is grown into the pixels within growReach of it which
+        // differ from the background by growThreshold times the threshold (on the frame
+        // smoothed over 3 x 3 pixels) and are joined to it. For fish of which only the
+        // brightest (or darkest) parts pass the threshold. 0: off.
+        double growThreshold = 0.0;
+        double growReach = 40.0;
+        // The strongest part of a candidate (FishEllipse::peak) counts for how much it is
+        // like the fish: weaker than that of the fish by peakSigma (as a factor, in
+        // logarithms) it is 0.6 as likely, by twice that 0.14. For fish with a part that
+        // stands out however faint the rest is. minPeak: before a fish has a model, only
+        // a candidate with at least this peak is taken for it. 0: off.
+        bool likelihoodFromPeak = false;
+        double peakSigma = 0.5;
+        double minPeak = 0.0;
+        // A place where something was dropped as not the fish (it stayed, or it did not
+        // look like the fish) is not taken by any fish until the background has faded
+        // there (twice bgFadeTime), also while the fish is not being picked up.
+        bool staticSpotsBlock = false;
         // The contrast of a candidate to the background counts for how much it is like
         // the fish (0.4 just above the threshold, 0.8 at twice the threshold). Off for
         // fish which are hardly above the threshold all the time.
         bool likelihoodFromContrast = true;
         // Which point of the fish x, y is
         FishPositionPoint positionPoint = FISH_POSITION_EYES;
+        // The place of the fish along its axis is taken from its features, not from the
+        // centre of its blob: the feature mask of its model is laid on the candidate
+        // where the two agree best (see fitAlong). The masks are then learned in that
+        // frame, FISH_POSITION_HEAD is the front end of the outline mask laid there, and
+        // bodyX, bodyY of the result is its middle.
+        bool fitPosition = false;
         // A fish which rests for longer than bgFadeTime fades into the background, which
         // also ends the tracking of something that is not a fish. Off: a fish keeps
         // its background for as long as it is found.
         bool fadeRestingFish = true;
+        // A fish which is not found keeps the background where it was last found for
+        // this many seconds: one which rests there would otherwise fade into the
+        // background within bgFadeTime and not be found again until it moves. 0: off.
+        double bgKeepLost = 0.0;
+        // The places which keep their background get brighter and darker with the rest
+        // of the image, so that they do not go stale while the light drifts.
+        bool bgKeepFollowsLight = false;
+        // What is followed as a fish and has not moved for this many seconds gives way
+        // to a candidate of the size of a fish, far from all fish found, which keeps
+        // moving and which no fish took: then the thing that lies still is not the
+        // fish. Uses movedWindow and movedRadius for what moving is. 0: off.
+        double stealAfterStill = 0.0;
     };
 
     // Sets the settings which depend on the kind of fish (head cues, the point reported,
@@ -335,10 +383,23 @@ namespace bias
         double centerY = 0.0;
         bool eyesSeen = false; // x, y is where the eyes were seen in this frame
         bool shared = false;   // found as one half of a blob it shares with another fish
+        // The middle of the frame of the model of the fish, laid on it by its features
+        // (fitPosition); the centre of its mass where that was not done. fitted: it was.
+        double bodyX = 0.0;
+        double bodyY = 0.0;
+        bool fitted = false;
+        double fitQuality = 0.0; // correlation of the features of the fish and of its model there
+        // What told the head, for tests: the axis the votes are for (its end cueAxis,
+        // positive, or the other end), the single votes, and their weighted sum
+        double cueAxis = 0.0, cueTail = 0.0, cueModel = 0.0, cueMotion = 0.0, cueMass = 0.0, headVote = 0.0;
+        double slowEvidence = 0.0; // headSlowTime: the slow evidence for this heading
         double a = 0.0;     // semi-major axis (2 standard deviations)
         double b = 0.0;     // semi-minor axis
         double theta = 0.0; // direction of the major axis (rad), towards the head if known
         double area = 0.0;  // area in pixels of the full image
+        // its strongest part: the largest difference to the background over 3 x 3
+        // pixels, in thresholds (1: just at the threshold)
+        double peak = 0.0;
         double likelihoodFish = 0.0; // contrast, area, elongation and distance moved
         double likelihoodMask = 0.0; // similarity to the fish mask; 0 while there is no mask
         double likelihood = 0.0;     // the product; likelihoodFish alone while there is no mask
@@ -362,6 +423,8 @@ namespace bias
         cv::Mat features;
         int featureFrames = 0;
         double cellSize = 1.0; // size of a mask cell in pixels of the full image
+        double meanLogPeak = 0.0;       // running mean of the log of its peak (FishEllipse::peak)
+        int peakFrames = 0;
         double meanLogArea = 0.0;       // running means of the log of its area (pixels)
         double meanLogElongation = 0.0; // and of its length over its width
         // where the eyes are within the fish: from the centre of the ellipse, along and
@@ -434,6 +497,8 @@ namespace bias
             cv::Matx23d cropLikeFishMaskTransform(const FishEllipse& fish, cv::Size outSize, int index = 0) const;
             // how often the fish was forgotten and learned again (relearnAfter, mustMoveWithin)
             int getRelearnCount() const { return relearnCount_; }
+            // how often a fish which lay still gave way to something that moved (stealAfterStill)
+            int getStealCount() const { return stealCount_; }
 
             // true if FISH_ALG_OPENCL was asked for and no OpenCL device was usable, so
             // that FISH_ALG_SUBSAMPLE was used instead
@@ -441,6 +506,9 @@ namespace bias
 
             // The candidates of the last frame with their likelihoods, for tests
             const std::vector<FishEllipse>& getLastCandidates() const { return lastCandidates_; }
+            // every candidate of the last frame, before any fish chose (likelihood: 1 if
+            // it is seen to move), for tests
+            const std::vector<FishEllipse>& getFrameCandidates() const { return frameCandidates_; }
 
             // The model of fish i: its masks and the frames the outline was built from
             // (empty, 0 before it is learned), and all of it
@@ -465,6 +533,7 @@ namespace bias
                 // their midpoint along theta from the centre, in semi-axes
                 bool haveEyes = false;
                 bool moving = false; // seen to move (followCandidates)
+                double followedFor = 0.0; // for how long it has been followed from frame to frame (s)
                 double eyesAlong = 0.0;
                 double eyeX = 0.0, eyeY = 0.0; // the midpoint of the eyes, in the full image
                 cv::Mat blob;         // pixels of the blob, 255
@@ -474,6 +543,12 @@ namespace bias
                 double contrast = 1.0; // mean difference to the background relative to the threshold
                 double simKeep = 0.0;  // similarity to the fish mask with the head at theta
                 double simFlip = 0.0;  // and with the head at theta + pi
+                // fitPosition: where the frame of the model lies from the centre of the
+                // candidate (pixels towards the head) with the head at theta and at
+                // theta + pi, how well the features agree there, and whether that is used
+                double fitShiftKeep = 0.0, fitShiftFlip = 0.0;
+                double fitQualityKeep = 0.0, fitQualityFlip = 0.0;
+                bool fitKeep = false, fitFlip = false;
                 // difference to the background over the box of blob (scale 1 only), and
                 // how alike it is to the gray-level fish mask with the head at theta and
                 // at theta + pi
@@ -511,6 +586,7 @@ namespace bias
             int maskScale_;
             bool openCLFallback_;
             std::vector<FishEllipse> lastCandidates_;
+            std::vector<FishEllipse> frameCandidates_;
 
             // path tracking, see updatePaths
             struct PathState { double x = 0.0, y = 0.0, cost = 0.0; };
@@ -554,6 +630,21 @@ namespace bias
                 // running mean of the votes against its heading (headFlipTime)
                 std::deque<cv::Point3d> history;
                 double flipEvidence = 0.0;
+                // how far ahead of the centre of its blob its head end last was (pixels)
+                bool haveHeadOffset = false;
+                double headOffset = 0.0;
+                // headSlowTime: the running mean of the model-free head cues relative to
+                // its heading, and for how long it was gathered (s)
+                double slowEvidence = 0.0;
+                double slowSeconds = 0.0;
+                // where it has lain since restSince (stealAfterStill)
+                bool haveRest = false;
+                double restX = 0.0, restY = 0.0, restSince = 0.0;
+                double lastStealTime = -1.0; // when it last gave way to something that moved
+                // the place which last kept its background for this fish, and when
+                bool haveKeepRect = false;
+                cv::Rect keepRect;
+                double keepTime = 0.0;
             };
             std::vector<FishTrack> fish_; // one per fish, in the order of the result
 
@@ -572,7 +663,7 @@ namespace bias
             };
 
             // every candidate followed from frame to frame (for moveToAcquireAfter)
-            struct Tracklet { double x, y, lastTime; std::deque<cv::Point3d> history; }; // x, y, time
+            struct Tracklet { double x, y, lastTime; std::deque<cv::Point3d> history; double firstTime; }; // x, y, time
             std::vector<Tracklet> tracklets_;
             void followCandidates(std::vector<Candidate>& candidates, double timeStamp);
             double lastTrackTime_;
@@ -595,10 +686,17 @@ namespace bias
                     double scale, cv::Point offset, Candidate& candidate) const;
             void findCandidates(const cv::Mat& frame, const cv::Mat& mask, double scale, cv::Point offset,
                     double minAreaMask, bool refine, double timeStamp, std::vector<Candidate>& candidates) const;
+            bool growCandidate(const cv::Mat& frame, bool widened, cv::Mat& claimed, Candidate& candidate) const;
             double maxCandidateArea() const;
-            void sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const;
+            // shift: the frame of the mask lies this many pixels from the centre of the
+            // candidate, towards theta
+            void sampleAligned(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned,
+                    double shift = 0.0) const;
             double maskSimilarity(const cv::Mat& aligned, const cv::Mat& mask) const;
-            bool sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned) const;
+            bool sampleAlignedGray(const Candidate& candidate, double theta, double cellSize, cv::Mat& aligned,
+                    double shift = 0.0) const;
+            bool fitAlong(const Candidate& candidate, const FishModel& model, double theta,
+                    double& shift, double& quality) const;
             static double graySimilarity(const cv::Mat& aligned, const cv::Mat& mask);
 
             // The steps of trackAll(), see there
@@ -613,13 +711,20 @@ namespace bias
             double knownLogArea_ = 0.0;
             double likeKnownFish(const Candidate& candidate) const;
             void resolveConflicts(std::vector<Pick>& picks, const std::vector<Candidate>& all) const;
+            void giveWayToMovers(std::vector<Pick>& picks, const std::vector<Candidate>& all, double timeStamp);
+            int stealCount_ = 0;
+            // the single votes of headVote, each for the end `axis` of the fish (positive)
+            // or the other end; mass is where the mass lies along the axis (semi-axes)
+            struct HeadCues { double axis = 0.0, tail = 0.0, model = 0.0, motion = 0.0, mass = 0.0; };
             double headVote(FishTrack& f, const Candidate& fish, bool scored, bool useMask, bool followed,
-                    const cv::Mat& frame, double timeStamp, bool& flip) const;
+                    const cv::Mat& frame, double timeStamp, bool& flip, HeadCues& cues) const;
+            void reverseModel(FishModel& model) const;
             FishEllipse finishFor(int index, std::vector<Pick>& picks, const cv::Mat& frame, double timeStamp,
-                    double dt, std::vector<const Candidate*>& keep);
+                    double dt, std::vector<cv::Rect>& keep);
             bool touchesWall(const Candidate& candidate) const;
             void rebuildBounds(int row0, int row1);
-            void updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<const Candidate*>& fishes);
+            cv::Rect keepRect(const Candidate& fish, const FishModel& model) const;
+            void updateBackground(const cv::Mat& frame, double timeStamp, const std::vector<cv::Rect>& places);
 
             // Pulsed light: the frame to compare (frame, or scaled to the brightness of the
             // background), or nullptr if it is unlit. Sets lastLit_.
