@@ -71,7 +71,7 @@ Plugin settings plus a `FishTrackParams track` member. `toMap()` and `fromMap()`
 | `runCmdFromMap(cmdMap, ...)` | HTTP | `pop-front-track`, `pop-back-track`, `get-last-clear-track`, `get-arena-params`, `get-stats`. |
 | `getConfigAsMap()`, `setConfigFromMap()`, `setConfigFromJson()` | GUI/HTTP | Configuration in and out. `setConfigFromMap` rejects the whole map if a key is invalid. |
 | `getLogFileFullPath()` | GUI | `trackFilePath` if set, else the BIAS default (video file name + `_fishtrack` + `.json`). |
-| `setupUi()`, `updateUiFromConfig()`, `getUiValues()`, `setUiEnabled()` | GUI | The settings dialog. `getUiValues` writes only the values that have a widget; the others stay as they are in the config passed in. |
+| `setupUi()`, `updateUiFromConfig()`, `getUiValues()`, `setUiEnabled()` | GUI | The settings dialog. `getUiValues` writes only the values that have a widget; the others stay as they are in the config passed in. One exception: if the kind of fish chosen in the dialog is not the one in that config, it calls `applyFishType()` first, which also sets keys without a widget. `fishTypeSelectionChanged()` puts the preset of the chosen kind into the two widgets it presets (speed scale, position reported); `updateUiFromConfig()` blocks that signal. |
 | `updateBgPreview()`, `scaleBgPreview()`, `eventFilter()`, `handlePreviewMouse()`, `handleOriginMouse()` | GUI | Background preview in the dialog: ROI editing, origin points, 1:1 zoom. |
 
 ## Data flow per frame
@@ -143,7 +143,7 @@ New virtual functions in `BiasPlugin` (defaults do nothing or return empty / fal
 2. Use it in `fish_tracker.cpp`. If it changes what `setBackground` prepares, it is enough that the plugin calls `setBackground` after every configuration change (`applyConfig` does).
 3. Add it to `FishTrackConfig::toMap()` and `fromMap()` (`fishtrack_config.cpp`) with the same name. Use `readInt` with a minimum where a small value would break the tracker.
 4. If it is a position in pixels of the background image, shift it in `shiftRoi()` too.
-5. For a dialog field: add the widget to `fishtrack_plugin.hpp`, create it in `setupUi()` (with a tooltip) and add a form row, set it in `updateUiFromConfig()`, read it in `getUiValues()`, and enable or disable it in `setUiEnabled()`.
+5. For a dialog field: add the widget to `fishtrack_plugin.hpp`, create it in `setupUi()` (with a tooltip) and add a form row (`formLayout`, the left column: image, background, foreground, ROI; `fishLayout`, the right column: the fish, how it is followed, the files), set it in `updateUiFromConfig()`, read it in `getUiValues()`, and enable or disable it in `setUiEnabled()`.
 6. Document it in [doc/fishtrack_plugin.md](../fishtrack_plugin.md).
 7. Add a check to `test_fish_tracker.cpp` if it changes the tracking.
 

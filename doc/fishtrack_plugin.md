@@ -21,6 +21,7 @@ The full description of the method is in [doc/fishtrack_methods.md](fishtrack_me
    - Start a capture. The fish may swim while you capture; it should move around. The plugin keeps a frame every **Background frame interval** frames.
    - Stop the capture. The plugin computes the median of the kept frames, saves it to the file and uses it for tracking at once. If no file was set, it asks for one.
 3. Set **Mode** to "Track Fish". Press **Load** to read the background image (Load reads the file again even if the name did not change).
+   - Choose the **Kind of fish** and the **Number of fish**, see [Kind of fish](#kind-of-fish).
 4. Set the ROI (region of interest). Only the inside of the ROI is searched.
    - Choose **ROI** "Circle" or "Rectangle".
    - Press **Auto-fit** to guess the ROI from the background image (the lit tank inside its walls). Check the result.
@@ -40,7 +41,7 @@ The settings are saved with the BIAS configuration file (the `plugin` section, s
 
 ## Settings dialog
 
-The left side has the settings, the right side the background preview. On the background preview: the ROI is yellow, the camera crop orange, the origin points white rings and the origin a magenta cross.
+The settings are in two columns: on the left the image, the background, what counts as foreground and the ROI; next to it the fish, how it is followed and the files. The background preview is on the right. On the background preview: the ROI is yellow, the camera crop orange, the origin points white rings and the origin a magenta cross.
 
 Most settings are only enabled in "Track Fish" mode. "Background frame interval" is only enabled in "Compute Background Image" mode.
 
@@ -59,24 +60,34 @@ Most settings are only enabled in "Track Fish" mode. "Background frame interval"
 | Maximum area (pixels) | `maxArea` | Blobs larger than this are never the fish (an arm, a change of light). 0: no limit. |
 | Smallest fish to learn (pixels) | `bootstrapMinArea` | While the fish is learned at the start, only a candidate this large can be the fish. |
 | Merge pieces within (cells) | `mergeCells` | Blobs this many cells of the reduced image apart are one candidate (a larva falls apart into eyes, body and tail). 0: off. |
+| Fill holes (pixels) | `fillHoles` | Gaps up to about twice this size in the outline of a candidate are closed and its holes filled. 0: off. |
 | Wave tolerance (pixels) | `shiftTolerance` | A pixel only counts if it is darker (or brighter) than all background pixels within this distance. Waves that move the image of the background by up to this much are ignored. 0: off. |
+| Unlit frame below (fraction of background) | `minLitFraction` | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. Also used in "Compute Background Image" mode. |
 | ROI, Auto-fit | `roiType` | None, Circle or Rectangle. Auto-fit guesses it from the background image. |
 | Circle: Center X, Center Y, Radius | `roiCenterX`, `roiCenterY`, `roiRadius` | Circle ROI. |
 | Rectangle: Left, Top, Width, Height | `roiLeft`, `roiTop`, `roiWidth`, `roiHeight` | Rectangle ROI. |
 | While tracking, the camera sends only the ROI | `cropCamera` | Crop the camera to the ROI during a capture. |
 | Origin: Set origin points | `originPoints` | Points that define the origin, see the workflow. The label next to the button shows how many points are set and where the origin is. |
+| Kind of fish | `fishType` | "Larva", "Adult Danionella" or "Custom (nothing preset)". Presets the keys listed in [Kind of fish](#kind-of-fish), most of which have no field in the dialog. |
+| Number of fish | `numFish` | Number of fish in the tank, see [Several fish](#several-fish). Tested with 1 and 2. |
+| Position reported | `positionPoint` | Which point of the fish `x`, `y` is: between the eyes, the centre of the blob, the head end of the fish or the middle of the fish. |
 | Background fade time (s) | `bgFadeTime` | The background follows the scene: what does not move fades into it within about this time. 0: the background is not changed. |
 | Candidates per frame | `maxCandidates` | Largest blobs scored per frame. |
 | Speed scale (pixels per second) | `speedScale` | Speed at which the distance part of the fish likelihood is 0.6 (0.14 at twice this speed). |
+| Largest speed (pixels per second) | `maxSpeed` | The fish cannot be farther from its last position than this speed x time + the reach slack. 0: no limit. |
+| Reach slack (pixels) | `reachSlack` | See "Largest speed". |
 | Mask averaged over (frames) | `maskAdaptFrames` | Frames the fish mask and the running averages are averaged over. |
 | Mask update likelihood | `maskUpdateLikelihood` | Likelihood a frame needs to update the fish mask. |
 | Path tracking ... | `pathTracking` | The fish is the end of the most likely path over all frames, not the most likely blob in this frame. |
 | Before the mask is built: head at the thicker end of the fish | `headFromShape` | While there is no mask yet, the head is the thicker end. |
 | Show foreground pixels in the plugin preview | `showForeground` | Mark the foreground pixels (blue) in the plugin preview. |
+| Fish model file, ... | `fishModelFilePath` | File with the models of the fish, read at the start of a capture and written at its end, see [Fish model file](#fish-model-file). Empty: no file. |
 | Track file, ... | `trackFilePath` | File for the track. Empty: next to the video file, if logging is on. |
 | Tracking | - | Mean and maximum time per frame, frames skipped; "no OpenCL device: subsample used" if the GPU was asked for and not found. Updated every 0.5 s. |
 
-The "Smallest fish to learn" and "Maximum area" fields take whole numbers; the dialog rounds a value from the configuration file down to a whole number when you press Apply.
+The "Smallest fish to learn" and "Maximum area" fields take whole numbers; the dialog rounds a value from the configuration file down to a whole number when you press Apply. "Speed scale", "Largest speed" and "Reach slack" show whole numbers too and round a value from the file to the nearest one.
+
+**Kind of fish in the dialog.** The dialog opens with the kind in use. When you choose another kind, "Speed scale" and "Position reported" show the preset of that kind at once; you can still change them. With Apply or Done all keys of that kind are set to its preset, also those which have no field, and then the values of the dialog. The other fields (thresholds, areas, ROI and so on) keep their values. Choosing the kind that is already in use changes nothing, so values of the configuration file made for that kind are kept. To set a kind back to its preset, apply "Custom (nothing preset)" first and then the kind.
 
 ### Algorithms
 
@@ -110,20 +121,28 @@ Pixels are pixels of the background image (see [Coordinates](#coordinates)). Are
 | `maxArea` | `20000` | px | Largest area of a candidate. 0: no limit. |
 | `bootstrapMinArea` | `100` | px | Smallest area while the fish is learned. |
 | `mergeCells` | `1` | cells | Merge blobs this close (cells of the reduced image). Minimum 0. |
+| `fillHoles` | `6` | px | Gaps up to about twice this size in the outline of a candidate are closed and its holes filled. 0: off. Minimum 0. |
 | `shiftTolerance` | `8` | px | Wave tolerance. Minimum 0. |
+| `minLitFraction` | `0` | fraction | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. |
 | `roiType` | `"none"` | - | `none`, `circle` or `rectangle`. |
 | `roiCenterX`, `roiCenterY`, `roiRadius` | `0` | px | Circle ROI. A circle with radius 0 becomes the largest circle that fits into the background image. |
 | `roiLeft`, `roiTop`, `roiWidth`, `roiHeight` | `0` | px | Rectangle ROI. A rectangle with width or height 0 becomes the whole background image. |
 | `cropCamera` | `true` | - | Crop the camera to the ROI during a capture. |
 | `originPoints` | `[]` | px | List of `[x, y]` points clicked on the background image. 4 for a rectangle ROI, 3 for a circle ROI. |
+| `fishType` | `"larva"` | - | `larva`, `adult` or `custom`: the kind of fish. Presets the keys listed in [Kind of fish](#kind-of-fish). |
+| `numFish` | `1` | fish | Number of fish in the tank. With more than 1 the fish are found as described in [Several fish](#several-fish). Minimum 1. |
+| `positionPoint` | `"eyes"` | - | `eyes`, `center`, `head` or `body`: which point of the fish `x`, `y` is. Preset by `fishType`, see [Kind of fish](#kind-of-fish). |
 | `bgFadeTime` | `60` | s | Background fade time. 0: fixed background. |
 | `maxCandidates` | `5` | - | Candidates per frame. Minimum 1. |
 | `speedScale` | `400` | px/s | Speed scale of the distance likelihood. |
+| `maxSpeed` | `2000` | px/s | The fish cannot be farther from its last position than `maxSpeed` x time + `reachSlack`. 0: no limit. |
+| `reachSlack` | `80` | px | See `maxSpeed`. |
 | `maskAdaptFrames` | `500` | frames | Averaging length of the fish mask. Minimum 1. |
 | `maskUpdateLikelihood` | `0.3` | 0 to 1 | Likelihood needed to update the mask. |
 | `pathTracking` | `true` | - | Path tracking. |
 | `headFromShape` | `true` | - | Head at the thicker end while there is no mask. |
 | `showForeground` | `false` | - | Mark foreground pixels in the preview. |
+| `fishModelFilePath` | `""` | - | File (`.json`) with the models of the fish: read at the start of a capture and written at its end, see [Fish model file](#fish-model-file). Empty: no file. |
 | `trackFilePath` | `""` | - | Track file. |
 
 ### Only in the configuration file
@@ -133,14 +152,11 @@ These keys have no field in the dialog. Set them in the BIAS configuration file 
 | Key | Default | Unit | Meaning |
 |---|---|---|---|
 | `bgVideoInterval` | `30` | s | While the background follows the scene (`bgFadeTime` > 0), it is added to a video every this many seconds. 0: no video. See [Background video](#background-video). |
-| `fillHoles` | `6` | px | Gaps up to about twice this size in the outline of a candidate are closed and its holes filled. 0: off. Minimum 0. |
 | `bootstrapMaxArea` | `15000` | px | While the fish is learned, only a blob up to this size can be the fish. 0: no limit. |
 | `bootstrapMinElongation` | `2.0` | length / width | While the fish is learned, only a blob at least this elongated can be the fish. |
 | `relearnAfter` | `5` | s | If over about this time the fish found mostly did not have the size and shape above (fewer than a quarter of the frames), the mask is forgotten and learned again. 0: never. |
 | `mustMoveWithin` | `5` | s | If what was learned has not moved a tenth of its length within this time, it is forgotten (most often a ghost in the background). 0: never. |
 | `stillAnywhere` | `false` | - | true: whatever is followed is forgotten once it stays still for `mustMoveWithin` (without showing eyes), not only right after it was learned. |
-| `maxSpeed` | `2000` | px/s | The fish cannot be farther from its last position than `maxSpeed` x time + `reachSlack`. 0: no limit. |
-| `reachSlack` | `80` | px | See `maxSpeed`. |
 | `moveToAcquireAfter` | `0.5` | s | Once the fish was not found for longer than this, a candidate is only taken if it is seen to move. 0: off. |
 | `movedWindow` | `1.0` | s | A candidate moves once it was more than `movedRadius` away from where it is within this time. |
 | `movedRadius` | `25` | px | See `movedWindow`. |
@@ -163,13 +179,9 @@ These keys have no field in the dialog. Set them in the BIAS configuration file 
 | `minLikelihood` | `0` | 0 to 1 | Below this likelihood no candidate is taken: `found` is false. |
 | `maxTrackQueueLength` | `10000` | frames | Tracked frames kept for the HTTP track commands. The oldest are dropped. Minimum 1. |
 | `previewMaxSize` | `1024` | px | Longer side of the video in the plugin preview. Minimum 64. |
-| `numFish` | `1` | fish | Number of fish in the tank. With more than 1 the fish are found as described in [Several fish](#several-fish). Minimum 1. |
-| `minLitFraction` | `0` | fraction | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. |
 | `splitAreaFactor` | `1.6` | - | Several fish: a candidate at least this many times the area of one fish can be two fish touching each other; it is then split between them. |
 | `lostAfter` | `0.5` | s | A fish not found for longer than this is lost: it is picked up again anywhere, not only within reach of where it was. `fishLostAfter`, the name of this key in earlier versions, is still read. |
-| `fishType` | `"larva"` | - | `larva`, `adult` or `custom`: the kind of fish. Presets the keys listed in [Kind of fish](#kind-of-fish). |
 | `predictFor` | `0.1` | s | A fish which is not found is reported where it would be at the speed it last had, for up to this long; such a frame has `predicted` true in the track file and does not count as found. 0: off. |
-| `fishModelFilePath` | `""` | - | File (`.json`) with the models of the fish: read at the start of a capture and written at its end, see [Fish model file](#fish-model-file). Empty: no file. |
 
 ### Fixed parameters
 
@@ -211,7 +223,7 @@ Larval zebrafish and adult Danionella are followed by the same tracker. What dif
 - `adult`: an adult Danionella seen from above, brighter than a dark background, with no eye marks. Often only its brightest parts pass the threshold, and its faint rear comes and goes.
 - `custom`: nothing is preset.
 
-The preset is applied first; keys given in the same configuration are set after it. A configuration without `fishType` is read as `larva` if `numFish` is 1 and as `adult` if it is larger, as these two cases were before this key existed. BIAS writes every key into its configuration file, so a file saved by BIAS keeps its own values when a later version changes a preset; to take over a preset, send `fishType` alone with the `set-configuration` command or remove the other keys from the file.
+The preset is applied first; keys given in the same configuration are set after it. A configuration without `fishType` is read as `larva` if `numFish` is 1 and as `adult` if it is larger, as these two cases were before this key existed. BIAS writes every key into its configuration file, so a file saved by BIAS keeps its own values when a later version changes a preset; to take over a preset, send `fishType` alone with the `set-configuration` command, remove the other keys from the file, or apply "Custom (nothing preset)" and then the kind in the settings dialog.
 
 | Key | `larva` | `adult` | Meaning |
 |---|---|---|---|
@@ -477,7 +489,7 @@ The queue holds up to `maxTrackQueueLength` frames. With an empty queue the trac
 - The `adult` preset was measured on one pair of adult Danionella in one tank. In dim light, where the blob is often the ring alone, the heading is still against the swimming direction in 2 to 4% of the frames in which the fish swims, and the head end reported is less steady than in a lit tank.
 - A fish in the glare of the water's edge at a wall is not seen as a fish: in one test a fish stayed there for 2 minutes, and what was found on the bright line (in about half of the frames) was glare, not the fish.
 - The `larva` preset gives the same results as the one-fish tracker of earlier versions on its self-test and on replayed recordings, but this version has not yet run on the larva rig.
-- The keys of [Kind of fish](#kind-of-fish) have no fields in the settings dialog.
+- Of the keys of [Kind of fish](#kind-of-fish) only the speed scale and the position reported have fields in the settings dialog; the others are set by choosing the kind there, or in the configuration file.
 - Mono 8 bit frames only. The frame size must match the background image (or the part of it the camera shows); otherwise frames are not tracked and a message is printed once per capture.
 - Without a background image nothing is tracked.
 - Auto-fit is made for a lit square tank seen from above and may be wrong for other setups.
