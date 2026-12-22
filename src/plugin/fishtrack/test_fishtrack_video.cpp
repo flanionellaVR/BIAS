@@ -210,6 +210,7 @@ int main(int argc, char** argv)
         {"growReach", [&](const std::string& v) { params.growReach = std::stod(v); }},
         {"bgKeepLost", [&](const std::string& v) { params.bgKeepLost = std::stod(v); }},
         {"stealAfterStill", [&](const std::string& v) { params.stealAfterStill = std::stod(v); }},
+        {"predictFor", [&](const std::string& v) { params.predictFor = std::stod(v); }},
         {"likelihoodFromPeak", [&](const std::string& v) { params.likelihoodFromPeak = std::stoi(v) != 0; }},
         {"peakSigma", [&](const std::string& v) { params.peakSigma = std::stod(v); }},
         {"minPeak", [&](const std::string& v) { params.minPeak = std::stod(v); }},
@@ -336,7 +337,7 @@ int main(int argc, char** argv)
     if (extra) {
         fprintf(extra, "frame");
         for (int i = 1; i <= std::max(1, params.numFish); i++) {
-            fprintf(extra, ",cx%d,cy%d,bx%d,by%d,fitted%d,fitq%d,shared%d,axis%d,tail%d,model%d,motion%d,mass%d,vote%d,slow%d,peak%d", i, i, i, i, i, i, i, i, i, i, i, i, i, i, i);
+            fprintf(extra, ",cx%d,cy%d,bx%d,by%d,fitted%d,fitq%d,shared%d,axis%d,tail%d,model%d,motion%d,mass%d,vote%d,slow%d,peak%d,predicted%d,px%d,py%d", i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i);
         }
         fprintf(extra, "\n");
     }
@@ -387,6 +388,9 @@ int main(int argc, char** argv)
                 if (f.found) fprintf(extra, ",%.2f,%.2f,%.2f,%.2f,%d,%.3f,%d,%.4f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f", f.centerX, f.centerY, f.bodyX, f.bodyY, f.fitted ? 1 : 0, f.fitQuality, f.shared ? 1 : 0,
                         f.cueAxis, f.cueTail, f.cueModel, f.cueMotion, f.cueMass, f.headVote, f.slowEvidence, f.peak);
                 else fprintf(extra, ",,,,,,,,,,,,,,,");
+                // a fish which is not found but carried along its path
+                if (f.predicted) fprintf(extra, ",1,%.2f,%.2f", f.x, f.y);
+                else fprintf(extra, ",0,,");
             }
             fprintf(extra, "\n");
         }

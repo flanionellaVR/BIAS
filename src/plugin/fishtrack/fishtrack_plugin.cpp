@@ -185,7 +185,7 @@ namespace bias
         double theta = result.haveOrigin ? -ell.theta : ell.theta;
         // not found: null (JSON's NA), as 0 is a valid position with an origin
         auto number = [&](double value, int decimals) {
-            return ell.found ? QString::number(value, 'f', decimals) : QString("null");
+            return (ell.found || ell.predicted) ? QString::number(value, 'f', decimals) : QString("null");
         };
         json += QString("\"x\": %1,").arg(number(x, 3));
         json += QString("\"y\": %1,").arg(number(y, 3));
@@ -197,6 +197,8 @@ namespace bias
         json += QString("\"likelihood_mask\": %1,").arg(ell.likelihoodMask, 0, 'f', 4);
         json += QString("\"likelihood\": %1,").arg(ell.likelihood, 0, 'f', 4);
         json += QString("\"mask_frames\": %1,").arg(ell.maskFrames);
+        // not found, but carried along its path (predictFor): x, y are where it would be
+        json += QString("\"predicted\": %1,").arg(ell.predicted ? "true" : "false");
         if (result.fishes.size() > 1) {
             // all fish: the fields above are those of the first
             int nFound = 0;
@@ -204,7 +206,7 @@ namespace bias
             for (const FishEllipse& fish : result.fishes) {
                 nFound += fish.found ? 1 : 0;
                 auto value = [&](double v, int decimals) {
-                    return fish.found ? QString::number(v, 'f', decimals) : QString("null");
+                    return (fish.found || fish.predicted) ? QString::number(v, 'f', decimals) : QString("null");
                 };
                 double fx = result.haveOrigin ? fish.x - result.originX : fish.x;
                 double fy = result.haveOrigin ? result.originY - fish.y : fish.y;
@@ -212,10 +214,10 @@ namespace bias
                 // the centre of its blob as well: x, y is the point set by positionPoint
                 double cx = result.haveOrigin ? fish.centerX - result.originX : fish.centerX;
                 double cy = result.haveOrigin ? result.originY - fish.centerY : fish.centerY;
-                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10}")
+                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10,\"predicted\": %11}")
                         .arg(fish.found ? "true" : "false").arg(value(fx, 3)).arg(value(fy, 3)).arg(value(fish.a, 3))
                         .arg(value(fish.b, 3)).arg(value(ftheta, 5)).arg(value(fish.area, 0)).arg(fish.likelihood, 0, 'f', 4)
-                        .arg(value(cx, 3)).arg(value(cy, 3));
+                        .arg(value(cx, 3)).arg(value(cy, 3)).arg(fish.predicted ? "true" : "false");
             }
             json += QString("\"n_found\": %1,").arg(nFound);
             json += QString("\"fish\": [%1],").arg(fishJson.join(","));

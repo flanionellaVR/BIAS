@@ -136,6 +136,7 @@ namespace bias
         configMap.insert("growThreshold", track.growThreshold);
         configMap.insert("growReach", track.growReach);
         configMap.insert("bgKeepLost", track.bgKeepLost);
+        configMap.insert("predictFor", track.predictFor);
         configMap.insert("likelihoodFromPeak", track.likelihoodFromPeak);
         configMap.insert("peakSigma", track.peakSigma);
         configMap.insert("minPeak", track.minPeak);
@@ -314,6 +315,7 @@ namespace bias
         readDouble("growThreshold", track.growThreshold);
         readDouble("growReach", track.growReach);
         readDouble("bgKeepLost", track.bgKeepLost);
+        readDouble("predictFor", track.predictFor);
         readBool("likelihoodFromPeak", track.likelihoodFromPeak);
         readDouble("peakSigma", track.peakSigma);
         readDouble("minPeak", track.minPeak);

@@ -153,8 +153,12 @@ int main(int argc, char** argv)
         rng.fill(noise, cv::RNG::NORMAL, 0, 3);
         cv::add(frame, noise, frame, cv::noArray(), CV_8U);
         for (int i = 0; i < 300; i++) {
-            cv::Point p(rng.uniform(bg.cols / 8, bg.cols * 7 / 8), rng.uniform(bg.rows / 8, bg.rows * 7 / 8));
-            cv::circle(frame, p, rng.uniform(1, 3), cv::Scalar(0), -1);
+            // one random number per statement: the order in which the arguments of a
+            // call are evaluated is up to the compiler, and the frames would differ with it
+            int px = rng.uniform(bg.cols / 8, bg.cols * 7 / 8);
+            int py = rng.uniform(bg.rows / 8, bg.rows * 7 / 8);
+            int speck = rng.uniform(1, 3);
+            cv::circle(frame, cv::Point(px, py), speck, cv::Scalar(0), -1);
         }
         drawFish(frame, c.x, c.y, c.theta, halfLength, cv::Scalar(0));
         cv::Mat fishOnly = cv::Mat::zeros(bg.size(), CV_8UC1);
@@ -421,7 +425,11 @@ int main(int argc, char** argv)
             }
             else {
                 // ... which then flickers like a wave; later the real fish swims
-                cv::circle(frame, wrong + cv::Point(rng.uniform(-6, 7), rng.uniform(-6, 7)), rng.uniform(20, 45), cv::Scalar(0), -1);
+                // one random number per statement, as above
+                int blobDx = rng.uniform(-6, 7);
+                int blobDy = rng.uniform(-6, 7);
+                int blobRadius = rng.uniform(20, 45);
+                cv::circle(frame, wrong + cv::Point(blobDx, blobDy), blobRadius, cv::Scalar(0), -1);
                 if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
             }
             FishEllipse ell = trackDump(tracker, frame, f / fps);
@@ -652,6 +660,52 @@ int main(int argc, char** argv)
         FishEllipse outside = trackDump(tracker, frames[4], 0.0); // fish 700 px off the centre
         bool ok = inside.found && !outside.found;
         printf("rectangle ROI: fish inside is found, fish outside is ignored: %s\n", ok ? "ok" : "FAILED");
+        if (!ok) failures++;
+    }
+
+    // A fish which is not found for a few frames is carried along its path
+    // (predictFor): it swims straight at 300 pixels per second, is hidden for 5
+    // frames, shows again, and is then hidden for good.
+    {
+        FishTrackParams params;
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        const double fps = 75.8;
+        const double pixelsPerFrame = 4.0;
+        int nPredicted = 0, nFoundHidden = 0, nPredictedLate = 0;
+        double maxErr = 0.0;
+        double offsetX = 0.0, offsetY = 0.0; // of the point reported from where the fish is drawn, while it is found
+        bool foundAgain = false;
+        for (int f = 0; f < 80; f++) {
+            double x = cx - 300.0 + f * pixelsPerFrame;
+            double y = cy + 200.0;
+            bool hidden = (f >= 50 && f < 55) || f >= 62;
+            cv::Mat frame = bg.clone();
+            if (!hidden) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
+            FishEllipse ell = trackDump(tracker, frame, f / fps);
+            // (it is taken up again a frame after it shows: path tracking takes a single
+            // frame for a chance find)
+            if (f == 57) foundAgain = ell.found;
+            if (!hidden) {
+                if (ell.found) {
+                    offsetX = ell.x - x;
+                    offsetY = ell.y - y;
+                }
+                continue;
+            }
+            if (ell.found) nFoundHidden++;
+            bool within = (f >= 50 && f < 55) || (f - 61) / fps <= params.predictFor;
+            if (ell.predicted && within) {
+                nPredicted++;
+                // where it would be: as far from where it would be drawn as in the last
+                // frame it was found in
+                if (f < 55) maxErr = std::max(maxErr, std::hypot(ell.x - x - offsetX, ell.y - y - offsetY));
+            }
+            if (ell.predicted && !within) nPredictedLate++;
+        }
+        bool ok = nPredicted >= 5 + 6 && nFoundHidden == 0 && nPredictedLate == 0 && foundAgain && maxErr < 2.0;
+        printf("fish hidden for 5 frames is carried along its path, and no longer than predictFor: %s (predicted in %d frames, at most %.1f px off, %d too late, found while hidden %d)\n",
+                ok ? "ok" : "FAILED", nPredicted, maxErr, nPredictedLate, nFoundHidden);
         if (!ok) failures++;
     }
 

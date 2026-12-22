@@ -260,6 +260,12 @@ namespace bias
         // be two fish touching each other; if two fish choose it, it is split in two.
         double splitAreaFactor = 1.6;
 
+        // A fish which is not found is carried along its path for up to this many
+        // seconds: its position is where it would be at the speed it last had. Such a
+        // result has found false and predicted true, and x, y, theta and the sizes of
+        // the frame it was last found in. 0: off.
+        double predictFor = 0.1;
+
         // The kind of fish these settings were preset for (applyFishType); not used by
         // the tracker itself.
         FishType fishType = FISH_TYPE_LARVA;
@@ -383,6 +389,9 @@ namespace bias
         double centerY = 0.0;
         bool eyesSeen = false; // x, y is where the eyes were seen in this frame
         bool shared = false;   // found as one half of a blob it shares with another fish
+        // not found in this frame: where it would be if it had swum on as before
+        // (predictFor). found is false.
+        bool predicted = false;
         // The middle of the frame of the model of the fish, laid on it by its features
         // (fitPosition); the centre of its mass where that was not done. fitted: it was.
         double bodyX = 0.0;
@@ -641,6 +650,12 @@ namespace bias
                 bool haveRest = false;
                 double restX = 0.0, restY = 0.0, restSince = 0.0;
                 double lastStealTime = -1.0; // when it last gave way to something that moved
+                // predictFor: the last frame it was found in, and its speed then (pixels per second)
+                bool haveLastResult = false;
+                FishEllipse lastResult;
+                double lastResultTime = 0.0;
+                bool haveSpeed = false;
+                double speedX = 0.0, speedY = 0.0;
                 // the place which last kept its background for this fish, and when
                 bool haveKeepRect = false;
                 cv::Rect keepRect;

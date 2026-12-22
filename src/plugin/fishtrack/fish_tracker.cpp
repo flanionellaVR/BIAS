@@ -59,6 +59,10 @@ namespace bias
     // was gathered for this long (s)
     // growThreshold: the most a candidate may grow, in its area
     static const double GROW_MAX_FACTOR = 5.0;
+    // predictFor: the speed of a fish is the mean of its steps over about this long (s),
+    // and it is only known while the fish is found without gaps longer than this (s)
+    static const double PREDICT_SPEED_TIME = 0.03;
+    static const double PREDICT_SPEED_MAX_GAP = 0.05;
     // stealAfterStill: for how long a candidate has to have kept moving (s)
     static const double STEAL_MIN_MOVING = 1.0;
     // ... how much it has to be like the model of a fish (area, elongation and mask),
@@ -734,6 +738,8 @@ namespace bias
         f.slowSeconds = 0.0;
         f.haveKeepRect = false;
         f.haveRest = false;
+        f.haveLastResult = false;
+        f.haveSpeed = false;
     }
 
     // In a place where something was learned which did not move, while the
@@ -2185,6 +2191,8 @@ namespace bias
             f.haveRest = false;
             f.haveHeadOffset = false;
             f.pickedUp = false;
+            f.haveLastResult = false;
+            f.haveSpeed = false;
             taken[k] = true;
             stealCount_++;
         }
@@ -2368,6 +2376,8 @@ namespace bias
             f.pickedUpPath.clear();
             f.fishLikelihoodTime = -1.0;
             f.lastFoundTime = timeStamp - params_.moveToAcquireAfter - 1.0;
+            f.haveLastResult = false; // what was followed was not the fish: it is not carried on
+            f.haveSpeed = false;
             if (params_.staticSpotsBlock) {
                 // the fish is somewhere else: its paths do not go on from here
                 f.pathStates.clear();
@@ -2781,6 +2791,58 @@ namespace bias
             }
         }
         updateBackground(frame, timeStamp, keep);
+
+        // 5. a fish which is not found is carried along its path for a short while
+        // (predictFor): it is where it would be at its last speed. It is not found
+        // (found stays false) but predicted.
+        for (int i = 0; i < nFish; i++) {
+            FishTrack& f = fish_[i];
+            if (results[i].found) {
+                const FishEllipse& now = results[i];
+                if (f.haveLastResult && timeStamp > f.lastResultTime && timeStamp - f.lastResultTime < PREDICT_SPEED_MAX_GAP) {
+                    double dtFound = timeStamp - f.lastResultTime;
+                    double vx = (now.bodyX - f.lastResult.bodyX) / dtFound;
+                    double vy = (now.bodyY - f.lastResult.bodyY) / dtFound;
+                    // over a few frames: the single steps jitter
+                    double w = f.haveSpeed ? 1.0 - std::exp(-dtFound / PREDICT_SPEED_TIME) : 1.0;
+                    f.speedX += w * (vx - f.speedX);
+                    f.speedY += w * (vy - f.speedY);
+                    f.haveSpeed = true;
+                }
+                else {
+                    f.speedX = f.speedY = 0.0;
+                    f.haveSpeed = false;
+                }
+                f.lastResult = now;
+                f.lastResultTime = timeStamp;
+                f.haveLastResult = true;
+            }
+            else if (params_.predictFor > 0.0 && f.haveLastResult && f.haveFound && timeStamp > f.lastResultTime
+                    && timeStamp - f.lastResultTime <= params_.predictFor) {
+                FishEllipse guess = f.lastResult;
+                double ahead = timeStamp - f.lastResultTime;
+                double sx = f.haveSpeed ? f.speedX : 0.0;
+                double sy = f.haveSpeed ? f.speedY : 0.0;
+                double speed = std::hypot(sx, sy);
+                if (params_.maxSpeed > 0.0 && speed > params_.maxSpeed) {
+                    sx *= params_.maxSpeed / speed;
+                    sy *= params_.maxSpeed / speed;
+                }
+                guess.x += sx * ahead;
+                guess.y += sy * ahead;
+                guess.centerX += sx * ahead;
+                guess.centerY += sy * ahead;
+                guess.bodyX += sx * ahead;
+                guess.bodyY += sy * ahead;
+                guess.found = false;
+                guess.predicted = true;
+                guess.eyesSeen = false;
+                guess.fitted = false;
+                guess.shared = false;
+                guess.maskFrames = results[i].maskFrames;
+                results[i] = guess;
+            }
+        }
         return results;
     }
 
