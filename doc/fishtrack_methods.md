@@ -316,6 +316,79 @@ circumference for a circle ROI), x and y were given relative to the mean of the
 4 points or the centre of the circle, with y pointing up and θ measured
 counter-clockwise.
 
+### Several fish
+
+With `numFish` > 1 each fish had its own model and its own track, and was followed
+as a single fish is. Each fish first chose its candidate as above. Where two fish
+chose the same candidate, the pair of candidates (or none) with the smallest sum of
+costs was taken for them, a cost being −log of the likelihood of the candidate for
+that fish (its path cost with path tracking). A candidate at least
+`splitAreaFactor` (1.6) times the area of one fish could be taken by two fish; its
+pixels were then split by 2-means started at the last positions of the two fish,
+and each part was fitted on its own. A frame was learned only if no other fish was
+within `learnClearance` (6) semi-axes. A frame counted as found only if all fish
+were found.
+
+### Adult fish (`fishType` `adult`)
+
+Adult Danionella seen from above are brighter than the background only in parts
+(a ring at the rear of the body, a spot ahead of it), have no eye marks, and their
+faint rear comes and goes above the threshold. For them:
+
+- **Candidates.** A candidate was grown into the pixels joined to it which
+  differed from the background by `growThreshold` (0.4) × the threshold on the
+  frame smoothed over 3 × 3 pixels, within `growReach` (40 px), unless that made it
+  more than 5 times larger. The contrast likelihood was not used; instead the peak
+  of a candidate (its strongest difference to the background, in thresholds)
+  counted with a log-normal likelihood around the running mean of the fish
+  (`peakSigma` 0.5), and before a fish had a model only candidates with a peak of
+  at least `minPeak` (1.5) were taken.
+- **Head direction.** The vote summed 2 × the model (mean of the two mask
+  similarities with the head at θ minus that at θ + π, divided by 0.1 and limited
+  to ±1), 3 × the cosine between θ and the way swum over the last 0.1 s (if further
+  than half a semi-axis), 0.5 × the tail vote and −0.5 for the side of the bright
+  mass. The tail vote compared the difference to the background along the axis
+  from 2 to 4 semi-axes beyond the centre, within 2 px of the axis, at the two
+  ends: the difference of the two means divided by its standard error and by 6,
+  limited to ±1, positive if the end at θ + π had more of it (the faint tail). A fish that was followed kept the end nearest to its last heading and
+  turned to the other end once the running mean of the votes against it exceeded
+  0.8; the mean ran over 0.1 s while the fish swam and over 1 s while it did not.
+  The slow evidence, the running mean over 2 s of tail vote − mass side + 4 ×
+  motion cosine relative to the heading, turned the fish and its model round below
+  −0.3. A blob with a/b < `headMinElongation` (1.25) took its heading from the way
+  swum over frames with such a blob, else kept the heading of the frame before,
+  and was not learned.
+- **Position.** The feature mask of the model was laid on the candidate at the
+  shift along its axis (within 20 cells) where the two correlated best
+  (`fitPosition`); the body point was the middle of the model there, and the point
+  reported the front end of the outline mask (`positionPoint` `head`). For a blob
+  with a/b < 1.25 the body point was placed by where the strongest column of the
+  feature mask lies in the model.
+- **Heading reported.** θ was low-pass filtered with a cut-off of
+  `headingFilterHz` (20 Hz) + `headingFilterBeta` (3) × the turning rate in rad/s
+  (itself low-passed at 1 Hz); a change of more than 2 rad in one frame was taken
+  at once. The head end was laid along the filtered heading from the body point.
+- **Background.** A fish kept its background for as long as it was found and for
+  `bgKeepLost` (60 s) after it was lost; the places kept were scaled with the
+  brightness of the rest of their band of rows.
+- **Not the fish.** The rules for ghosts, mirror images and round blobs of larvae
+  were off. Instead a fish which had not moved for `stealAfterStill` (2 s) gave way
+  to a candidate of the size of a fish which had kept moving for 1 s, had a fish
+  likelihood of at least 0.4 and was taken by no fish, at most once in 5 s.
+
+### Predicted positions
+
+A fish not found for up to `predictFor` (0.1 s) was reported where it would be at
+its last speed (the running mean of the steps of its body point over about 0.03 s),
+marked as predicted and not counted as found.
+
+### Fish model file
+
+With `fishModelFilePath` set, the models of the fish were written at the end of a
+capture and read at the start of the next one for the same `fishType` and
+`numFish`. A model read was tried for 1 s and dropped if its fish was found with
+it in fewer than 90% of the frames.
+
 ## QUANTIFICATION AND STATISTICAL ANALYSIS
 
 The tracker was validated by replaying recorded videos through it offline with

@@ -166,7 +166,10 @@ These keys have no field in the dialog. Set them in the BIAS configuration file 
 | `numFish` | `1` | fish | Number of fish in the tank. With more than 1 the fish are found as described in [Several fish](#several-fish). Minimum 1. |
 | `minLitFraction` | `0` | fraction | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. |
 | `splitAreaFactor` | `1.6` | - | Several fish: a candidate at least this many times the area of one fish can be two fish touching each other; it is then split between them. |
-| `fishLostAfter` | `1.0` | s | Several fish: a fish not found for longer than this is lost and picked up again anywhere. |
+| `lostAfter` | `0.5` | s | A fish not found for longer than this is lost: it is picked up again anywhere, not only within reach of where it was. `fishLostAfter`, the name of this key in earlier versions, is still read. |
+| `fishType` | `"larva"` | - | `larva`, `adult` or `custom`: the kind of fish. Presets the keys listed in [Kind of fish](#kind-of-fish). |
+| `predictFor` | `0.1` | s | A fish which is not found is reported where it would be at the speed it last had, for up to this long; such a frame has `predicted` true in the track file and does not count as found. 0: off. |
+| `fishModelFilePath` | `""` | - | File (`.json`) with the models of the fish: read at the start of a capture and written at its end, see [Fish model file](#fish-model-file). Empty: no file. |
 
 ### Fixed parameters
 
@@ -179,8 +182,7 @@ These tracker parameters can not be set in the configuration file; they always h
 | `globalCandidates` | `1` | blobs | With `rankByDistance`: blobs most like the fish in size anywhere in the image, added to find a lost fish again. |
 | `distanceFloor` | `0` | 0 to 1 | Lowest value of the distance likelihood, so that a far candidate much more like the fish can still win. |
 | `confirmLikelihood` | `0` | 0 to 1 | A fish found with a lower likelihood is not used as the place to look for the next one. |
-| `lostAfter` | `0.5` | s | Without path tracking: after this time without the fish, the distance no longer counts ... |
-| `acquireLikelihood` | `0` (off) | 0 to 1 | ... and the fish needs at least this likelihood to be taken again. |
+| `acquireLikelihood` | `0` (off) | 0 to 1 | Without path tracking: a fish lost for longer than `lostAfter` needs at least this likelihood to be taken again. |
 | `learnFromContinuity` | `false` | - | Learn the mask from frames where the fish moved little and matches the mask (distance likelihood ≥ 0.5, mask likelihood ≥ `maskUpdateLikelihood`), instead of from the overall likelihood. |
 
 Example:
@@ -201,23 +203,95 @@ Example:
 }
 ```
 
+## Kind of fish
+
+Larval zebrafish and adult Danionella are followed by the same tracker. What differs between them is set by `fishType`:
+
+- `larva` (the default): a dark fish on a bright background with two eyes to find. All keys keep the defaults listed above and in the table below.
+- `adult`: an adult Danionella seen from above, brighter than a dark background, with no eye marks. Often only its brightest parts pass the threshold, and its faint rear comes and goes.
+- `custom`: nothing is preset.
+
+The preset is applied first; keys given in the same configuration are set after it. A configuration without `fishType` is read as `larva` if `numFish` is 1 and as `adult` if it is larger, as these two cases were before this key existed. BIAS writes every key into its configuration file, so a file saved by BIAS keeps its own values when a later version changes a preset; to take over a preset, send `fishType` alone with the `set-configuration` command or remove the other keys from the file.
+
+| Key | `larva` | `adult` | Meaning |
+|---|---|---|---|
+| `positionPoint` | `eyes` | `head` | Which point of the fish `x`, `y` is: `eyes` (the midpoint between the eyes), `center` (the centre of the blob) or `head` (the head end of the model of the fish, laid on it by its features). |
+| `fitPosition` | `false` | `true` | The place of the fish along its axis is taken from its features, not from the centre of its blob: the feature mask of its model is laid on the blob where the two agree best. |
+| `headingFilterHz` | `0` | `20` | The heading reported is smoothed with a low pass of this cut-off (Hz) while the fish holds its heading; the cut-off rises by `headingFilterBeta` Hz per rad/s the fish turns at, so that a turn is followed with little delay. The head end reported lies along this heading. 0: off. |
+| `headingFilterBeta` | `3` | `3` | See `headingFilterHz`. |
+| `headWeightOutline`, `headWeightFeatures` | `1`, `3` | `0`, `0` | Head or tail: weight of the similarity to the outline mask and to the feature mask with the head at either end. |
+| `headWeightModel` | `0` | `2` | ... of both masks together, counted fully from a difference of `headModelVoteFull` (0.1). |
+| `headWeightEyes` | `1` | `0` | ... of the side the eyes are seen on. |
+| `headWeightMass` | `0.3` | `-0.5` | ... of the side the mass of the fish lies on (negative: the mass lies towards the tail). |
+| `headWeightShape` | `0.3` | `0` | ... of the thicker end, before there is a model (`headFromShape`). |
+| `headWeightMotion` | `0.5` | `3` | ... of the way the fish swims: head first. |
+| `headMotionWindow` | `0` | `0.1` | s. The way swum over this long counts, once it is longer than `headMotionMinMove` (0.5) semi-axes. 0: the step from the frame before. |
+| `headWeightContinuity` | `2` | `0` | ... of the heading of the frame before. |
+| `headWeightTail` | `0` | `0.5` | ... of the faint tail beyond one end of the blob. |
+| `headFlipTime` | `0` | `0.1` | s. A fish that is followed keeps the end nearest to its last heading and turns to the other end only once the votes for it, averaged over about this long, exceed `headFlipThreshold` (0.8). 0: each frame decides. |
+| `headFlipStillTime` | `0` | `1` | s. The same while the fish is not seen to swim: it does not turn round on the spot. 0: as `headFlipTime`. |
+| `headSlowTime` | `0` | `2` | s. The slow evidence for the head: the mean over about this long of `headSlowTail` (1) x the tail, `headSlowMass` (`0`, adult `-1`) x the side of the mass and `headSlowMotion` (`0`, adult `4`) x the way it swims. Below -`headSlowReverse` (`0.15`, adult `0.3`) the fish and its model are turned round. 0: off. |
+| `headMinElongation` | `0` | `1.25` | A blob less elongated than this (length over width) has no axis to go by: its heading is the way the fish swims, else the heading it had, and nothing is learned from the frame. 0: off. |
+| `minHeadVoteForLearning` | `0.3` | `0.5` | A frame is learned only if the head votes agree with the heading by this much. |
+| `learnNeedsHeadAtStart` | `false` | `true` | ... also before there is a model. |
+| `learnClearance` | `6` | `6` | semi-axes. Several fish: a frame is learned only if no other fish is this near. |
+| `growThreshold` | `0` | `0.4` | A blob is grown into the pixels joined to it which differ from the background by this fraction of the threshold, within `growReach` (40) px. For fish of which only the brightest parts pass the threshold. 0: off. |
+| `likelihoodFromContrast` | `true` | `false` | The contrast of a blob counts for how much it is like the fish. |
+| `likelihoodFromPeak` | `false` | `true` | The strongest part of a blob counts for how much it is like the fish (`peakSigma` 0.5, as a factor in logarithms). |
+| `minPeak` | `0` | `1.5` | thresholds. Before a fish has a model, only a blob whose strongest part is at least this many times the threshold is taken for it. |
+| `staticSpotsBlock` | `false` | `true` | A place where something was dropped as not the fish is not taken by any fish until the background has faded there. |
+| `stealAfterStill` | `0` | `2` | s. What is followed and has not moved for this long gives way to a blob of the size of a fish which keeps moving and which no fish took. 0: off. |
+| `fadeRestingFish` | `true` | `false` | A fish which rests for longer than `bgFadeTime` fades into the background. Off: it keeps its background for as long as it is found. |
+| `bgKeepLost` | `0` | `60` | s. A fish which is not found keeps the background where it was last found for this long. |
+| `bgKeepFollowsLight` | `false` | `true` | The places which keep their background get brighter and darker with the rest of the image. |
+| `pathResumeNear` | `false` | `true` | Path tracking: a fish missed for up to 0.1 s is taken up again in the first frame it shows near its path. |
+| `speedScale` | `400` | `2000` | px/s. See the table above. |
+| `lostAfter` | `0.5` | `1.0` | s. See the table above. |
+| `shapeSigma` | `0.35` | `0.7` | See the table above. |
+| `mustMoveWithin`, `moveToAcquireAfter`, `relearnAfter`, `reflectionDistance`, `bootstrapMinElongation` | `5`, `0.5`, `5`, `3`, `2` | all `0` | The rules for what is not a larva (a ghost in the background, a mirror image, a round blob) are off for adults. |
+| `pickedUpMustMove` | `true` | `false` | See the table above. |
+
+## Fish model file
+
+Each capture starts without knowing the fish: its mask is built from the first 25 frames in which it is found, its head end may be wrong for the first seconds, and the masks go on getting cleaner for some minutes. With `fishModelFilePath` set, the models of the fish (their outline and feature masks, their size and, for larvae, where the eyes are) are kept between captures:
+
+- **At the end of every capture** in which a fish was learned, the models are written to the file. The file of the capture before is replaced.
+- **At the start of a capture** the file is read, if it is there and was written for the same `fishType` and `numFish`. The fish and their head ends are then known from the first frame. Each fish goes on learning from this capture as usual.
+- **A model that does not fit is dropped.** A model read from the file is tried for 1 s. If its fish is found with it in fewer than 90% of the frames, the model is dropped and that fish is learned as without a file. This happens with other fish in the tank, or with the same fish in another light: a model of the afternoon did not fit one of the two fish in a recording at night.
+- With several fish the file has one model per fish. Each fish takes the candidate most like its own model, so the fish keep their numbers from capture to capture as far as their models tell them apart.
+- **Use it where the light stays the same.** A model of another light can pass the trial second and still fit badly: a recording of the afternoon started from a model of the night lost 74 frames between 5 and 7 s. Delete the file when the light or the fish change.
+
+Started from the model of another recording of the same afternoon, the reported point of the two adult Danionella was steadier from the first frame on (steps more than 3 px off the middle of their neighbours: 257 instead of 738 in six recordings).
+
+The file is OpenCV's JSON storage: `format` (`bias-fishtrack-models`), `version`, `fishType`, the size of the masks and, per fish, the two masks (32 x 120 cells, head to the right) and the numbers learned with them. Delete the file to start from scratch.
+
 ## Several fish
 
-With `numFish` larger than 1, each frame is compared with the background as for one fish, and the candidates are found and fitted in the same way. Then:
+With `numFish` larger than 1 each fish has its own model and its own track, and each is followed exactly as a single fish is. In addition:
 
-- **A model of each fish.** Each fish has its own model, built like the fish mask of one fish: its outline (the share of the frames each cell of the mask was fish) and a grayscale mask of its internal features (their contrast to the background, for example the swim bladder, which is brighter than the background in a lit tank). Both are kept with the head to the right, in cells scaled to the size of that fish. A frame adds to the model only if the fish is alone (no other fish within 6 of its semi-axes, not split) and its heading agrees with what this frame shows. The model is used once it was built from 25 frames.
-- **Which candidate is which fish.** Each fish takes the candidate (or none) that makes the sum of costs smallest: the distance from its last position (in units of `reachSlack`), how unlike one fish the candidate's area is (`areaSigma`, once the area of a fish has been learned from 20 frames), and how unlike the model of this fish it is. A fish only takes a candidate within `maxSpeed` x time + `reachSlack` of its last position. A fish lost for longer than `fishLostAfter` takes the most fish-like candidate anywhere.
+- **A model of each fish.** Its outline (the share of the frames each cell of the mask was fish) and a grayscale mask of its internal features (their difference to the background), both with the head to the right, in cells scaled to the size of that fish. A frame adds to the model only if the fish is alone (no other fish within `learnClearance` of its semi-axes, not split) and its heading agrees with what this frame shows. The model is used once it was built from 25 frames.
+- **Which candidate is which fish.** Each fish first chooses among the candidates as a single fish does. Where two fish choose the same candidate, the choice is made for both together: the pair of candidates (or none) with the smallest sum of costs, where a cost is how unlikely the candidate is for that fish (its path, its model, the distance from where it was). A fish only takes a candidate within `maxSpeed` x time + `reachSlack` of its last position. A fish lost for longer than `lostAfter` takes the most fish-like candidate anywhere.
 - **Two fish touching each other.** A candidate at least `splitAreaFactor` times the area of one fish may be taken by two fish. Its pixels are then split between them (2-means, started at their last positions) and each part is fitted on its own.
-- **The head.** Votes for either end of the axis: the model (its similarity with the head at either end), the tail, and the way the fish swam over the last 0.1 s. The tail of a small transparent fish is a long, faint line (often below the threshold) behind the part that is found, the head a short part ahead of it: the contrast is averaged along the axis from 2 to 4 semi-axes beyond the centre, at both ends, and the head is at the end with less of it. A fish keeps its heading while it is followed; the heading turns to the other end only once the votes for it persist (about 0.1 s).
-- **The position** `x`, `y` is the centre of the contrast of the fish (its brightest part), not the midpoint of the eyes (these fish have no eye marks to find). There is no path tracking.
+- **Something that is not a fish.** A fish which has lain still for `stealAfterStill` seconds gives way to a blob of the size of a fish that keeps moving and that no fish took.
 - **Which fish is which** is kept from frame to frame as long as the fish are told apart; after two fish touched or one was lost, they may change places.
 
 A frame counts as found in the side panel, in `get-stats` and in the share of the last 10 s only if all fish were found. The track file has the first fish in the usual fields and all of them in `fish`, see [Track file](#track-file).
 
-Settings used for 2 adult Danionella in a lit tank seen from above (camera 1920 x 1200, 150 frames per second with an external trigger): `numFish` 2, `fishVsBgMode` `fish_brighter_than_bg`, `algorithm` `full_res`, `relativeThreshold` 0.15, `backgroundThreshold` 10, `minArea` 30, `maxArea` 3000, `maxCandidates` 8, `mergeCells` 4, `shiftTolerance` 2, `fillHoles` 3, `bgFadeTime` 10, `maxSpeed` 2000, `reachSlack` 20, a rectangle ROI inside the walls and the camera crop on.
+### Adult Danionella
+
+What the `adult` preset does, and why:
+
+- **The head.** These fish have a bright ring at the rear of the body with a faint tail behind it, a solid bright spot ahead of the ring and a faint head in front. Votes for either end of the axis: the model (its similarity with the head at either end), the way the fish swam over the last 0.1 s, the faint tail beyond the blob and the side the bright mass lies on. The way it swims is the surest cue (right in 98 to 99% of the frames in which the fish is seen to swim) and outweighs the others. A fish keeps its heading while it is followed; it turns to the other end once the votes for that persist for about 0.1 s while it swims, and for about 1 s while it does not. Over 2 s the cues which do not depend on the model are averaged; if they speak against the heading, the fish and its model are turned round (a model learned the wrong way round would otherwise keep voting for itself).
+- **The position** `x`, `y` is the head end of the fish: the front end of its model, laid on the fish where its features (the ring and the spot) agree with the model. This point does not jump when the faint rear of the fish drops below the threshold, as the centre of the blob does. The centre of the blob is written to the track file as well (`center_x`, `center_y`).
+- **A blob that is only the ring.** In dim light the body of the fish can be darker than the background in parts of the tank while the ring stays brighter. The blob is then the ring alone, nearly round, and has no axis. Such a blob (`headMinElongation`) takes its heading from the way the fish swims, or keeps the heading it had, and the fish is placed by where the ring lies in its model.
+- **Finding a faint fish.** A blob is grown into the fainter pixels around it (`growThreshold`); the strongest part of a blob (the ring) counts for how much it is like a fish (`likelihoodFromPeak`, `minPeak`), its contrast as a whole does not.
+- **Resting fish.** A fish keeps its background while it is found and for a minute after it was lost (`bgKeepLost`), and that background follows the light.
+
+Settings used for 2 adult Danionella in a lit tank seen from above (camera 1920 x 1200, 150 frames per second with an external trigger): `fishType` `adult`, `numFish` 2, `fishVsBgMode` `fish_brighter_than_bg`, `algorithm` `full_res`, `relativeThreshold` 0.15, `backgroundThreshold` 10, `minArea` 30, `maxArea` 3000, `maxCandidates` 16, `mergeCells` 4, `shiftTolerance` 2, `fillHoles` 3, `bgFadeTime` 10, `maxSpeed` 2000, `reachSlack` 20, `minLitFraction` 0.5, a rectangle ROI along the water's edge (left 617, top 144, 960 x 960 px) and the camera crop on.
 
 - **Largest move per frame.** These fish moved at most 29 px from one frame to the next (99.99% of the moves up to 24 px). `maxSpeed` 2000 px/s and `reachSlack` 20 px allow 33 px per frame at 150 fps, more for a fish not found for a few frames. A looser limit (80 px per frame) let a fish jump to something else near the wall.
 - **Light that drifts.** The light of this tank changed by 6 to 30 gray levels within 5 minutes, unevenly over the tank. With a fixed background (`bgFadeTime` 0) a background more than a few minutes old then shows bright "fish" where the light got brighter. Compute the background just before tracking and let it follow the scene (`bgFadeTime` 10); the fish themselves keep their background while they are followed.
+- **The ROI.** The fish swim right along the walls. A ROI which ends 10 px inside the water's edge loses them there.
 
 ## Pulsed light
 
@@ -276,7 +350,7 @@ The closing brackets are written when the capture stops. If BIAS stops in any ot
 | `timestamp` | ms since 1970-01-01 (UTC) | When tracking of the frame finished (computer clock). |
 | `capture_time` | s | Time stamp of the frame, from the start of the capture. |
 | `found` | - | true if the fish was found in this frame. If false, `x`, `y`, `a`, `b`, `theta` and `area` are `null` (JSON's NA: `None` in Python, `NaN` in pandas and MATLAB), because 0 is a valid position with an origin. The entry is still written, so every tracked frame has one. |
-| `x`, `y` | px | Position of the fish: the midpoint between its eyes. Where the eyes are not seen, the place where they are within the fish, as learned while they were seen. See [Coordinates](#coordinates) for the origin and the direction of y. |
+| `x`, `y` | px | Position of the fish. For a larva the midpoint between its eyes; where the eyes are not seen, the place where they are within the fish, as learned while they were seen. For an adult its head end (`positionPoint`, see [Kind of fish](#kind-of-fish)). See [Coordinates](#coordinates) for the origin and the direction of y. |
 | `a` | px | Semi-major axis of the ellipse fitted to the fish (2 standard deviations). |
 | `b` | px | Semi-minor axis. |
 | `theta` | rad, -pi to pi | Direction of the major axis, towards the head. |
@@ -288,7 +362,8 @@ The closing brackets are written when the capture stops. If BIAS stops in any ot
 | `proc_ms` | ms | Time tracking of the frame took. |
 | `lit` | - | false for an unlit frame (`minLitFraction`); it was not tracked. |
 | `n_found` | - | Several fish only: how many fish were found in this frame. |
-| `fish` | - | Several fish only: all fish, one object each with `found`, `x`, `y`, `a`, `b`, `theta`, `area` (as above, `null` if not found) and `likelihood`. The fields above are those of the first fish. |
+| `predicted` | - | true if the fish was not found in this frame but is carried along its path (`predictFor`): `x`, `y` are then where it would be at the speed it last had, and `a`, `b`, `theta` and `area` those of the frame it was last found in. `found` stays false. |
+| `fish` | - | Several fish only: all fish, one object each with `found`, `x`, `y`, `a`, `b`, `theta`, `area` (as above, `null` if neither found nor predicted), `likelihood`, `center_x`, `center_y` (the centre of its blob; `x`, `y` is the point set by `positionPoint`) and `predicted`. The fields above are those of the first fish. |
 
 **theta.** Without an origin, theta is measured in the image: 0 points to the right, and positive angles turn towards +y, which is down on the screen, so clockwise as you see it. With an origin, the sign of theta is turned: 0 points to the right and positive angles turn counterclockwise, as in the usual math convention with y up.
 
@@ -398,12 +473,15 @@ The queue holds up to `maxTrackQueueLength` frames. With an empty queue the trac
 
 ## Known limits
 
-- Several fish (`numFish` > 1) are told apart by where they were and by their models; which fish is which can still change after they touched, and then their models are learned further under the new order. There is no eye detection and no path tracking for several fish, and the side panel shows no fish mask for them.
-- The head of several fish is found from the tail, as for small transparent fish; it may be wrong for fish whose tail is not fainter and longer than their head.
+- Several fish (`numFish` > 1) are told apart by where they were and by their models; which fish is which can still change after they touched, and then their models are learned further under the new order. Two fish touching or crossing have not been tested on recordings: in all of them the two fish stayed at least 63 px apart. The side panel shows no fish mask for several fish.
+- The `adult` preset was measured on one pair of adult Danionella in one tank. In dim light, where the blob is often the ring alone, the heading is still against the swimming direction in 2 to 4% of the frames in which the fish swims, and the head end reported is less steady than in a lit tank.
+- A fish in the glare of the water's edge at a wall is not seen as a fish: in one test a fish stayed there for 2 minutes, and what was found on the bright line (in about half of the frames) was glare, not the fish.
+- The `larva` preset gives the same results as the one-fish tracker of earlier versions on its self-test and on replayed recordings, but this version has not yet run on the larva rig.
+- The keys of [Kind of fish](#kind-of-fish) have no fields in the settings dialog.
 - Mono 8 bit frames only. The frame size must match the background image (or the part of it the camera shows); otherwise frames are not tracked and a message is printed once per capture.
 - Without a background image nothing is tracked.
 - Auto-fit is made for a lit square tank seen from above and may be wrong for other setups.
-- Each capture starts without a mask; the first frames (until the mask is built from 25 frames) use the largest fish-like blob.
+- Without a [fish model file](#fish-model-file) each capture starts without a mask; the first frames (until the mask is built from 25 frames) use the largest fish-like blob.
 - A fish that does not move for a long time can be dropped or fade into the background.
 - The background preview in the dialog shows the background image as loaded, not as it fades during a capture.
 - Speeds, areas and the direction rose are in pixels and image directions; there is no conversion to mm.
