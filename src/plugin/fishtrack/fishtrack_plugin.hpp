@@ -251,6 +251,16 @@ namespace bias
             QCheckBox *showForegroundCheckBox_;
             QLineEdit *trackFilePathLineEdit_;
             QPushButton *trackFilePathButton_;
+            // the fish: its kind, how many, the point reported, how far it can move
+            QComboBox *fishTypeComboBox_;
+            QSpinBox *numFishSpinBox_;
+            QComboBox *positionPointComboBox_;
+            QDoubleSpinBox *maxSpeedSpinBox_;
+            QDoubleSpinBox *reachSlackSpinBox_;
+            QSpinBox *fillHolesSpinBox_;
+            QDoubleSpinBox *minLitFractionSpinBox_;
+            QLineEdit *fishModelFilePathLineEdit_;
+            QPushButton *fishModelFilePathButton_;
             QLabel *statsLabel_;
             QLabel *bgPreviewLabel_;
             QPixmap bgPreviewPixmap_; // background image with the ROI, before it is scaled to the label
@@ -291,6 +301,8 @@ namespace bias
             void loadBgPushButtonClicked();
             void bgImageFilePathButtonClicked();
             void trackFilePathButtonClicked();
+            void fishModelFilePathButtonClicked();
+            void fishTypeSelectionChanged();
             void uiSelectionChanged();
             void autoFitRoiButtonClicked();
             void roiValuesChanged();

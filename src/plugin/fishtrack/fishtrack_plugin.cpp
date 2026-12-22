@@ -24,6 +24,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -1836,6 +1837,57 @@ namespace bias
         headFromShapeCheckBox_ = new QCheckBox("Before the mask is built: head at the thicker end of the fish", this);
         showForegroundCheckBox_ = new QCheckBox("Show foreground pixels in the plugin preview", this);
 
+        // The kind of fish presets many settings (applyFishType). Most of them have no
+        // widget; they are set with Apply, once another kind was chosen here.
+        fishTypeComboBox_ = new QComboBox(this);
+        fishTypeComboBox_->setObjectName("fishTypeComboBox");
+        fishTypeComboBox_->addItem("Larva", FISH_TYPE_LARVA);
+        fishTypeComboBox_->addItem("Adult Danionella", FISH_TYPE_ADULT);
+        fishTypeComboBox_->addItem("Custom (nothing preset)", FISH_TYPE_CUSTOM);
+        fishTypeComboBox_->setToolTip("Presets how the fish is told from other things and how its head is found. "
+                "Larva: a fish with two eyes to find. Adult Danionella: seen from above, no eye marks, often only "
+                "its brightest parts show. With Apply, another kind than the one in use sets all its values, also "
+                "those which are only in the configuration file. Custom: nothing is preset.");
+        numFishSpinBox_ = new QSpinBox(this);
+        numFishSpinBox_->setObjectName("numFishSpinBox");
+        numFishSpinBox_->setRange(1, 100);
+        numFishSpinBox_->setToolTip("Number of fish in the tank. Each has its own model and its own track; "
+                "a frame counts as found only if all of them were found. Tested with 1 and 2 fish.");
+        positionPointComboBox_ = new QComboBox(this);
+        positionPointComboBox_->setObjectName("positionPointComboBox");
+        positionPointComboBox_->addItem("Between the eyes", FISH_POSITION_EYES);
+        positionPointComboBox_->addItem("Centre of the blob", FISH_POSITION_CENTER);
+        positionPointComboBox_->addItem("Head end of the fish", FISH_POSITION_HEAD);
+        positionPointComboBox_->addItem("Middle of the fish", FISH_POSITION_BODY);
+        positionPointComboBox_->setToolTip("Which point of the fish x, y is. Between the eyes: for larvae. Head end and "
+                "middle: from the model of the fish laid on it by its features, for adults; the middle is the steadier "
+                "of the two, the head end swings with the heading.");
+        maxSpeedSpinBox_ = new QDoubleSpinBox(this);
+        maxSpeedSpinBox_->setObjectName("maxSpeedSpinBox");
+        maxSpeedSpinBox_->setRange(0.0, 1000000.0);
+        maxSpeedSpinBox_->setDecimals(0);
+        maxSpeedSpinBox_->setSingleStep(100.0);
+        maxSpeedSpinBox_->setToolTip("A fish cannot be farther from where it was last found than this speed x the time "
+                "since then + the reach slack. 0: no limit");
+        reachSlackSpinBox_ = new QDoubleSpinBox(this);
+        reachSlackSpinBox_->setObjectName("reachSlackSpinBox");
+        reachSlackSpinBox_->setRange(0.0, 100000.0);
+        reachSlackSpinBox_->setDecimals(0);
+        reachSlackSpinBox_->setSingleStep(5.0);
+        reachSlackSpinBox_->setToolTip("Added to the distance the fish can have moved at the largest speed");
+        fillHolesSpinBox_ = new QSpinBox(this);
+        fillHolesSpinBox_->setObjectName("fillHolesSpinBox");
+        fillHolesSpinBox_->setRange(0, 100);
+        fillHolesSpinBox_->setToolTip("Gaps up to about twice this size in the outline of a candidate are closed "
+                "and its holes filled. 0: off");
+        minLitFractionSpinBox_ = new QDoubleSpinBox(this);
+        minLitFractionSpinBox_->setObjectName("minLitFractionSpinBox");
+        minLitFractionSpinBox_->setRange(0.0, 1.0);
+        minLitFractionSpinBox_->setDecimals(2);
+        minLitFractionSpinBox_->setSingleStep(0.05);
+        minLitFractionSpinBox_->setToolTip("Pulsed light: a frame darker than this fraction of the background (inside "
+                "the ROI) is unlit. It is not tracked and not counted. 0: off");
+
         autoFitRoiButton_ = new QPushButton("Auto-fit", this);
         autoFitRoiButton_->setToolTip("Guess the ROI from the background image: the lit tank inside its walls. "
                 "Check the result; drag the ROI on the image to correct it.");
@@ -1863,8 +1915,21 @@ namespace bias
         trackLayout->addWidget(trackFilePathLineEdit_);
         trackLayout->addWidget(trackFilePathButton_);
 
+        fishModelFilePathLineEdit_ = new QLineEdit(this);
+        fishModelFilePathLineEdit_->setObjectName("fishModelFilePathLineEdit");
+        fishModelFilePathLineEdit_->setToolTip("File with the models of the fish: read at the start of a capture and "
+                "written at its end, so that the fish and their head ends are known from the first frame. "
+                "Use it where the light stays the same. Empty: no file");
+        fishModelFilePathButton_ = new QPushButton("...", this);
+        fishModelFilePathButton_->setMaximumWidth(32);
+        QHBoxLayout *modelLayout = new QHBoxLayout();
+        modelLayout->addWidget(fishModelFilePathLineEdit_);
+        modelLayout->addWidget(fishModelFilePathButton_);
+
         statsLabel_ = new QLabel(this);
 
+        // Two columns, so that the dialog stays lower than the screen. Left: the image,
+        // the background, what is foreground, the ROI.
         QFormLayout *formLayout = new QFormLayout();
         formLayout->addRow("Mode", modeComboBox_);
         formLayout->addRow("Background image", bgLayout);
@@ -1879,7 +1944,9 @@ namespace bias
         formLayout->addRow("Maximum area (pixels)", maxAreaSpinBox_);
         formLayout->addRow("Smallest fish to learn (pixels)", bootstrapMinAreaSpinBox_);
         formLayout->addRow("Merge pieces within (cells)", mergeCellsSpinBox_);
+        formLayout->addRow("Fill holes (pixels)", fillHolesSpinBox_);
         formLayout->addRow("Wave tolerance (pixels)", shiftToleranceSpinBox_);
+        formLayout->addRow("Unlit frame below (fraction of background)", minLitFractionSpinBox_);
         QHBoxLayout *roiTypeLayout = new QHBoxLayout();
         roiTypeLayout->addWidget(roiTypeComboBox_, 1);
         roiTypeLayout->addWidget(autoFitRoiButton_);
@@ -1888,16 +1955,25 @@ namespace bias
         formLayout->addRow("Rectangle", roiRectLayout);
         formLayout->addRow("", cropCameraCheckBox_);
         formLayout->addRow("Origin", originLayout);
-        formLayout->addRow("Background fade time (s)", bgFadeTimeSpinBox_);
-        formLayout->addRow("Candidates per frame", maxCandidatesSpinBox_);
-        formLayout->addRow("Speed scale (pixels per second)", speedScaleSpinBox_);
-        formLayout->addRow("Mask averaged over (frames)", maskAdaptFramesSpinBox_);
-        formLayout->addRow("Mask update likelihood", maskUpdateLikelihoodSpinBox_);
-        formLayout->addRow("", pathTrackingCheckBox_);
-        formLayout->addRow("", headFromShapeCheckBox_);
-        formLayout->addRow("", showForegroundCheckBox_);
-        formLayout->addRow("Track file", trackLayout);
-        formLayout->addRow("Tracking", statsLabel_);
+
+        // Right: the fish, how it is followed, the files
+        QFormLayout *fishLayout = new QFormLayout();
+        fishLayout->addRow("Kind of fish", fishTypeComboBox_);
+        fishLayout->addRow("Number of fish", numFishSpinBox_);
+        fishLayout->addRow("Position reported", positionPointComboBox_);
+        fishLayout->addRow("Background fade time (s)", bgFadeTimeSpinBox_);
+        fishLayout->addRow("Candidates per frame", maxCandidatesSpinBox_);
+        fishLayout->addRow("Speed scale (pixels per second)", speedScaleSpinBox_);
+        fishLayout->addRow("Largest speed (pixels per second)", maxSpeedSpinBox_);
+        fishLayout->addRow("Reach slack (pixels)", reachSlackSpinBox_);
+        fishLayout->addRow("Mask averaged over (frames)", maskAdaptFramesSpinBox_);
+        fishLayout->addRow("Mask update likelihood", maskUpdateLikelihoodSpinBox_);
+        fishLayout->addRow("", pathTrackingCheckBox_);
+        fishLayout->addRow("", headFromShapeCheckBox_);
+        fishLayout->addRow("", showForegroundCheckBox_);
+        fishLayout->addRow("Fish model file", modelLayout);
+        fishLayout->addRow("Track file", trackLayout);
+        fishLayout->addRow("Tracking", statsLabel_);
 
         QPushButton *applyButton = new QPushButton("Apply", this);
         QPushButton *doneButton = new QPushButton("Done", this);
@@ -1908,9 +1984,20 @@ namespace bias
         buttonLayout->addWidget(doneButton);
         buttonLayout->addWidget(cancelButton);
 
+        // each column keeps its rows at the top
+        QVBoxLayout *leftLayout = new QVBoxLayout();
+        leftLayout->addLayout(formLayout);
+        leftLayout->addStretch(1);
+        QVBoxLayout *rightLayout = new QVBoxLayout();
+        rightLayout->addLayout(fishLayout);
+        rightLayout->addStretch(1);
+        QHBoxLayout *columnsLayout = new QHBoxLayout();
+        columnsLayout->addLayout(leftLayout);
+        columnsLayout->addSpacing(16);
+        columnsLayout->addLayout(rightLayout);
+
         QVBoxLayout *controlsLayout = new QVBoxLayout();
-        controlsLayout->addLayout(formLayout);
-        controlsLayout->addStretch(1);
+        controlsLayout->addLayout(columnsLayout, 1);
         controlsLayout->addLayout(buttonLayout);
 
         // background image with the ROI, scaled to the label with its aspect ratio kept
@@ -1935,6 +2022,8 @@ namespace bias
         connect(loadBgButton_, SIGNAL(clicked()), this, SLOT(loadBgPushButtonClicked()));
         connect(bgImageFilePathButton_, SIGNAL(clicked()), this, SLOT(bgImageFilePathButtonClicked()));
         connect(trackFilePathButton_, SIGNAL(clicked()), this, SLOT(trackFilePathButtonClicked()));
+        connect(fishModelFilePathButton_, SIGNAL(clicked()), this, SLOT(fishModelFilePathButtonClicked()));
+        connect(fishTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(fishTypeSelectionChanged()));
         connect(modeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(algorithmComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
         connect(roiTypeComboBox_, SIGNAL(currentIndexChanged(int)), this, SLOT(uiSelectionChanged()));
@@ -1987,6 +2076,18 @@ namespace bias
         showForegroundCheckBox_->setChecked(config.showForeground);
         cropCameraCheckBox_->setChecked(config.cropCamera);
         trackFilePathLineEdit_->setText(config.trackFilePath);
+        {
+            // the kind in use, not a choice made in the dialog: nothing is preset
+            QSignalBlocker blocker(fishTypeComboBox_);
+            fishTypeComboBox_->setCurrentIndex(fishTypeComboBox_->findData(config.track.fishType));
+        }
+        numFishSpinBox_->setValue(config.track.numFish);
+        positionPointComboBox_->setCurrentIndex(positionPointComboBox_->findData(config.track.positionPoint));
+        maxSpeedSpinBox_->setValue(config.track.maxSpeed);
+        reachSlackSpinBox_->setValue(config.track.reachSlack);
+        fillHolesSpinBox_->setValue(config.track.fillHoles);
+        minLitFractionSpinBox_->setValue(config.track.minLitFraction);
+        fishModelFilePathLineEdit_->setText(config.fishModelFilePath);
         uiOriginPoints_ = config.originPoints;
         updateOriginLabel();
         setUiEnabled();
@@ -2387,6 +2488,19 @@ namespace bias
     // Values of the dialog; values without a widget are left as they are in config
     void FishTrackPlugin::getUiValues(FishTrackConfig& config)
     {
+        // Another kind of fish than the one in use presets its settings first, also
+        // those without a widget; the values of the dialog are set after it
+        FishType fishType = (FishType)fishTypeComboBox_->currentData().toInt();
+        if (fishType != config.track.fishType) {
+            applyFishType(fishType, config.track);
+        }
+        config.track.numFish = numFishSpinBox_->value();
+        config.track.positionPoint = (FishPositionPoint)positionPointComboBox_->currentData().toInt();
+        config.track.maxSpeed = maxSpeedSpinBox_->value();
+        config.track.reachSlack = reachSlackSpinBox_->value();
+        config.track.fillHoles = fillHolesSpinBox_->value();
+        config.track.minLitFraction = minLitFractionSpinBox_->value();
+        config.fishModelFilePath = fishModelFilePathLineEdit_->text().trimmed();
         config.computeBgMode = modeComboBox_->currentIndex() == 1;
         config.bgImageFilePath = bgImageFilePathLineEdit_->text().trimmed();
         config.nFramesSkipBgEst = nFramesSkipSpinBox_->value();
@@ -2466,6 +2580,15 @@ namespace bias
         showForegroundCheckBox_->setEnabled(trackMode);
         trackFilePathLineEdit_->setEnabled(trackMode);
         trackFilePathButton_->setEnabled(trackMode);
+        fishTypeComboBox_->setEnabled(trackMode);
+        numFishSpinBox_->setEnabled(trackMode);
+        positionPointComboBox_->setEnabled(trackMode);
+        maxSpeedSpinBox_->setEnabled(trackMode);
+        reachSlackSpinBox_->setEnabled(trackMode);
+        fillHolesSpinBox_->setEnabled(trackMode);
+        fishModelFilePathLineEdit_->setEnabled(trackMode);
+        fishModelFilePathButton_->setEnabled(trackMode);
+        // minLitFractionSpinBox_ stays enabled: unlit frames are left out of the background too
     }
 
     // Private slots
@@ -2524,6 +2647,34 @@ namespace bias
         if (!path.isEmpty()) {
             trackFilePathLineEdit_->setText(path);
         }
+    }
+
+    void FishTrackPlugin::fishModelFilePathButtonClicked()
+    {
+        QString dir = QFileInfo(fishModelFilePathLineEdit_->text()).absolutePath();
+        // the file is written at the end of a capture, so it need not exist
+        QString path = QFileDialog::getSaveFileName(this, "Select Fish Model File", dir,
+                "JSON Files (*.json)", NULL, QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty()) {
+            fishModelFilePathLineEdit_->setText(path);
+        }
+    }
+
+    // A kind of fish was chosen in the dialog. The two settings it presets which have
+    // a widget show what Apply will set: the preset of another kind than the one in
+    // use, the values in use for that kind itself (and for "custom", which presets
+    // nothing).
+    void FishTrackPlugin::fishTypeSelectionChanged()
+    {
+        acquireLock();
+        FishTrackParams shown = config_.track;
+        releaseLock();
+        FishType fishType = (FishType)fishTypeComboBox_->currentData().toInt();
+        if (fishType != shown.fishType) {
+            applyFishType(fishType, shown);
+        }
+        speedScaleSpinBox_->setValue(shown.speedScale);
+        positionPointComboBox_->setCurrentIndex(positionPointComboBox_->findData(shown.positionPoint));
     }
 
     void FishTrackPlugin::uiSelectionChanged()
