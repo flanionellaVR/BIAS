@@ -29,7 +29,7 @@ The plugin is registered in `CameraWindow` (`pluginMap_[FishTrackPlugin::PLUGIN_
 
 Locks:
 
-- **The plugin lock** (`acquireLock`, `releaseLock`, `tryLock` from `Lockable`) guards everything in `FishTrackPlugin` from `config_` down to the preview members (`config_`, `tracker_`, `bgImage_`, `result_`, `stats_`, the histograms, `motion_`, `recent_`, `cameraCrop_`, `currentImage_`, `previewFrame_` and so on). `processFrames` holds it for the whole frame. `trackFrame`, `collectBackgroundFrame`, `cropRectFor`, `setTrackerBackground`, `setDefaultRoi`, `addSidePanel`, `drawSpeedPlot` and `drawDirectionRose` expect the caller to hold it.
+- **The plugin lock** (`acquireLock`, `releaseLock`, `tryLock` from `Lockable`) guards everything in `FishTrackPlugin` from `config_` down to the preview members (`config_`, `tracker_`, `bgImage_`, `result_`, `stats_`, the histograms, `fishStats_` (for each fish: its area and speed histograms, its motion of the last 300 s, its counters), `recent_`, `cameraCrop_`, `currentImage_`, `previewFrame_` and so on). `processFrames` holds it for the whole frame. `trackFrame`, `collectBackgroundFrame`, `cropRectFor`, `setTrackerBackground`, `setDefaultRoi`, `addSidePanel`, `drawSpeedPlot` and `drawDirectionRose` expect the caller to hold it.
 - `getCurrentImage()` and `updateStatsLabel()` only try the lock for 1 ms (`PREVIEW_LOCK_TRY_MS`). If tracking holds it, they return the last preview (or skip the update). So the GUI never waits for a frame.
 - **The track queue lock** (`trackDequePtr_`, a `LockableDeque<FishTrackResult>`) guards the queue for the HTTP track commands. `trackFrame` takes it while it holds the plugin lock. `runCmdFromMap` takes only the queue lock for the track commands, so they do not wait for tracking.
 - Members marked "GUI thread only" (`lastFramePreviewed_`, `lastImagePreviewed_`) and the dialog members are not locked.
@@ -67,7 +67,7 @@ Plugin settings plus a `FishTrackParams track` member. `toMap()` and `fromMap()`
 | `applyConfig(config, reloadBackground)` | GUI | Reads the background image if its path changed (or always with `reloadBackground`), sets `config_`, `setDefaultRoi()`, `setTrackerBackground()`, updates the dialog. |
 | `setTrackerBackground()` | caller's | Gives the tracker the background (or its `cameraCrop_` part) and the parameters with the ROI shifted by the crop offset (`shiftRoi`). |
 | `getCurrentImage()` | GUI | Builds the plugin preview: reduced frame, overlays; updates the side panel widget (`FishPanel`). Stores `previewFrame_` and friends for `getPreviewZoom`. |
-| `getPreviewPanel()`, `makePanelData()`, `FishPanel` | GUI | The side panel: Qt widgets beside the image (generic hook `BiasPlugin::getPreviewPanel`), so it is not rotated or flipped with the video. `makePanelData` copies what it shows under the plugin lock. |
+| `getPreviewPanel()`, `makePanelData()`, `FishPanel` | GUI | The side panel: Qt widgets beside the image (generic hook `BiasPlugin::getPreviewPanel`), so it is not rotated or flipped with the video. `makePanelData` copies what it shows under the plugin lock: for each fish (`FishPanelFish`) its mask, the live fish and its motion. `FishPanel` is a scroll area with one `FishBlock` (mask, live fish, speed plot, rose) for each fish and the text below; it reports the width of its content plus a scroll bar as its size hint. |
 | `runCmdFromMap(cmdMap, ...)` | HTTP | `pop-front-track`, `pop-back-track`, `get-last-clear-track`, `get-arena-params`, `get-stats`. |
 | `getConfigAsMap()`, `setConfigFromMap()`, `setConfigFromJson()` | GUI/HTTP | Configuration in and out. `setConfigFromMap` rejects the whole map if a key is invalid. |
 | `getLogFileFullPath()` | GUI | `trackFilePath` if set, else the BIAS default (video file name + `_fishtrack` + `.json`). |
@@ -84,7 +84,7 @@ Plugin settings plus a `FishTrackParams track` member. `toMap()` and `fromMap()`
    - adds `cameraCrop_.x`, `cameraCrop_.y` to `x`, `y`, `centerX`, `centerY` (also when not found);
    - pushes the background to `BgVideoWriter` every `bgVideoInterval` s;
    - sets `haveOrigin`, `originX`, `originY` from `config_.origin()`;
-   - updates `stats_`, the histograms (`msHistogram_` in 0.01 ms bins, `areaHistogram_` in 1 px bins, `speedHistogram_` in 1 px/s bins), `motion_` (last 300 s) and `recent_` (last 60 s);
+   - updates `stats_`, `msHistogram_` (0.01 ms bins), for each fish `fishStats_[i]` (`areaHistogram` in 1 px bins, `speedHistogram` in 1 px/s bins, `motion` of the last 300 s, `framesFound`, `framesPredicted`) and `recent_` (last 60 s, with a bit for each fish found);
    - pushes the result to the track queue (dropping the oldest above `maxTrackQueueLength`) and writes it to the track file with `fishTrackResultToJson`.
 4. The GUI timer of the camera window calls `getCurrentImage()`. If the plugin lock is free and the frame is new, the frame is reduced by a whole factor (`INTER_NEAREST`) to at most `previewMaxSize`, the overlays are drawn, and the side panel is added.
 5. The camera window scales the preview to the label and draws the zoom on top (`drawPluginZoom`, which calls `getPreviewZoom`).

@@ -392,8 +392,8 @@ The **Plugin Preview** tab shows the video on the left and a side panel on the r
 ### On the video
 
 - Yellow outline: the ROI.
-- Red ellipse: the fish (centre of the ellipse, axes a and b, angle theta).
-- Green cross: the tracked position, between the eyes.
+- Red ellipse: the fish (centre of the ellipse, axes a and b, angle theta). With several fish the first is red, the second orange, then magenta and cyan, each with a line from the tracked position towards its head.
+- Green cross: the tracked position (`positionPoint`): between the eyes of a larva, the middle of an adult.
 - White rings and magenta cross: the origin points and the origin.
 - Magenta rectangle: the inside of the tank, if `tankWidth` and `tankHeight` are set.
 - Blue pixels: the foreground of the last tracked frame, if "Show foreground pixels" is on.
@@ -407,6 +407,8 @@ While the mouse is over the video, a zoom of the camera pixels around it is show
 Turn the mouse wheel over the preview to zoom in or out: 1x, 2x, 4x, 8x, 16x (screen pixels per camera pixel); each step doubles or halves it. The zoom is 240 screen pixels wide. It is not shown if it would be larger than the video.
 
 ### Side panel
+
+With several fish (`numFish` > 1) every fish has its own block of plots, one block below the other, under a title ("FISH 1", "FISH 2") in the colour the fish has in the video. Each block is as described here for one fish. If the panel is higher than the window, it scrolls.
 
 At the top left, one below the other at the same size:
 
@@ -432,6 +434,14 @@ Below them, the text in sections:
 | velocity now | Speed between this frame and the last tracked frame, if both have the fish, in px/s. |
 | velocity median, 95th percentile, max | Over all such pairs of frames since the start of the capture. |
 | learned again | How often the fish was forgotten and learned again (`relearnAfter`, `mustMoveWithin`); only shown if at least once. |
+
+With several fish each of these rows has one column for each fish, under a row `fish` with their numbers. A fish which is not found shows "not found", or its predicted position with "predicted" (`predictFor`). These rows are added:
+
+| Row | Meaning |
+|---|---|
+| found | Frames with this fish since the start, as a share of the lit frames received. |
+| last 10 s, last 60 s | The same over the last 10 s and 60 s of capture time. Skipped frames count as not found. |
+| predicted frames | Frames in which this fish was not found but carried along its path (`predictFor`); only shown if `predictFor` is on. |
 
 **FRAMES**
 
@@ -468,7 +478,7 @@ http://localhost:5010/?plugin-cmd={"plugin":"FishTrack","cmd":"get-stats"}
 | `pop-back-track` | The newest tracked frame, and removes it. |
 | `get-last-clear-track` | The newest tracked frame, and empties the queue. |
 | `get-arena-params` | The ROI as a track entry: circle: `x`, `y` the centre, `a` = `b` the radius; rectangle: `x`, `y` the centre, `a` and `b` half the width and height. In pixels of the background image (never from the origin). `found` is false without a ROI. |
-| `get-stats` | `{"frames_received", "frames_processed", "frames_skipped", "frames_found", "frames_unlit", "last_10s_received", "last_10s_found", "last_10s_share", "mean_ms", "max_ms", "algorithm", "opencl_fallback"}` since the start of the capture; `last_10s_*` are the lit frames received and the frames with the fish (all fish) in the last 10 s of capture time, as in the side panel. |
+| `get-stats` | `{"frames_received", "frames_processed", "frames_skipped", "frames_found", "fish_frames_found", "frames_unlit", "last_10s_received", "last_10s_found", "last_10s_share", "mean_ms", "max_ms", "algorithm", "opencl_fallback"}` since the start of the capture; `last_10s_*` are the lit frames received and the frames with the fish (all fish) in the last 10 s of capture time, as in the side panel. `"fish_frames_found"` is a list with the frames in which each fish was found. |
 
 The queue holds up to `maxTrackQueueLength` frames. With an empty queue the track commands fail with "Track queue empty". The track commands have the names and meaning of the FlyTrack plugin's commands.
 
@@ -485,7 +495,7 @@ The queue holds up to `maxTrackQueueLength` frames. With an empty queue the trac
 
 ## Known limits
 
-- Several fish (`numFish` > 1) are told apart by where they were and by their models; which fish is which can still change after they touched, and then their models are learned further under the new order. Two fish touching or crossing have not been tested on recordings: in all of them the two fish stayed at least 63 px apart. The side panel shows no fish mask for several fish.
+- Several fish (`numFish` > 1) are told apart by where they were and by their models; which fish is which can still change after they touched, and then their models are learned further under the new order. Two fish close together were seen in two recordings at night only: 18 encounters, down to 12 px apart, with 21 frames in which one of the fish was not found; one of them was checked by eye.
 - The `adult` preset was measured on one pair of adult Danionella in one tank. In dim light, where the blob is often the ring alone, the heading is still against the swimming direction in 2 to 4% of the frames in which the fish swims, and the head end (`head_x`, `head_y`) is less steady than in a lit tank.
 - A fish in the glare of the water's edge at a wall is not seen as a fish: in one test a fish stayed there for 2 minutes, and what was found on the bright line (in about half of the frames) was glare, not the fish.
 - The `larva` preset gives the same results as the one-fish tracker of earlier versions on its self-test and on replayed recordings, but this version has not yet run on the larva rig.
