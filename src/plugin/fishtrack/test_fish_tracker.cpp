@@ -1,6 +1,10 @@
 // Test and timing of FishTracker without BIAS and without a camera.
 //
-//   test_fish_tracker [background image] [OpenCV threads]
+//   test_fish_tracker [background image] [OpenCV threads] [dump file]
+//
+// With a dump file every result of the tracker is written to it, one line per call,
+// so that two versions of the tracker can be compared call by call ("-" as the
+// background image: the generated one).
 //
 // A fish is drawn into the background image (or into a generated 4504x4504
 // background if none is given) at several positions and directions, together with
@@ -57,6 +61,51 @@ static double angleDiff(double a, double b)
     return std::abs(std::remainder(a - b, 2.0 * PI));
 }
 
+static FILE* dumpFile = nullptr;
+static long dumpCall = 0;
+
+static void openDump(const char* path)
+{
+#ifdef _MSC_VER
+    if (fopen_s(&dumpFile, path, "w") != 0) dumpFile = nullptr;
+#else
+    dumpFile = fopen(path, "w");
+#endif
+    if (dumpFile) {
+        fprintf(dumpFile, "call,time,found,x,y,centerX,centerY,a,b,theta,area,likelihoodFish,likelihoodMask,likelihood,maskFrames,eyesSeen\n");
+    }
+}
+
+// track(), and one line per call in the dump file, if there is one
+static FishEllipse trackDump(FishTracker& tracker, const cv::Mat& frame, double timeStamp)
+{
+    FishEllipse e = tracker.track(frame, timeStamp);
+    if (dumpFile) {
+        fprintf(dumpFile, "%ld,%.6f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.5f,%.1f,%.6f,%.6f,%.6f,%d,%d\n",
+                dumpCall, timeStamp, e.found ? 1 : 0, e.x, e.y, e.centerX, e.centerY, e.a, e.b, e.theta, e.area,
+                e.likelihoodFish, e.likelihoodMask, e.likelihood, e.maskFrames, e.eyesSeen ? 1 : 0);
+    }
+    dumpCall++;
+    return e;
+}
+
+// A larva as the camera sees it from above: two dark eyes side by side at the front,
+// a dark body behind them and a faint tail. strength 1: as dark as a larva; less: its
+// image in the glass wall.
+static void drawLarva(cv::Mat& frame, const cv::Mat& bg, cv::Point2d centre, double theta, double strength)
+{
+    int px = std::max(0, std::min(bg.cols - 1, cvRound(centre.x)));
+    int py = std::max(0, std::min(bg.rows - 1, cvRound(centre.y)));
+    const double bgValue = bg.at<uchar>(py, px);
+    cv::Point2d axis(std::cos(theta), std::sin(theta)), across(-axis.y, axis.x);
+    auto at = [&](double along, double side) { cv::Point2d p = centre + along * axis + side * across; return cv::Point(cvRound(p.x), cvRound(p.y)); };
+    auto gray = [&](double darker) { return cv::Scalar(std::max(0.0, bgValue - strength * darker)); };
+    cv::line(frame, at(-15, 0), at(-75, 0), gray(25.0), 6); // faint tail
+    cv::ellipse(frame, at(0, 0), cv::Size(16, 6), theta * 180.0 / PI, 0, 360, gray(80.0), -1); // body
+    cv::circle(frame, at(28, 7), 5, gray(bgValue), -1); // eyes
+    cv::circle(frame, at(28, -7), 5, gray(bgValue), -1);
+}
+
 int main(int argc, char** argv)
 {
     cv::Mat bg;
@@ -79,6 +128,9 @@ int main(int argc, char** argv)
     }
     if (argc > 2) {
         cv::setNumThreads(atoi(argv[2]));
+    }
+    if (argc > 3) {
+        openDump(argv[3]);
     }
     printf("image %d x %d, OpenCV threads %d\n", bg.cols, bg.rows, cv::getNumThreads());
 
@@ -158,7 +210,7 @@ int main(int argc, char** argv)
             failures++;
             continue;
         }
-        tracker.track(frames[0], 0.0); // warm up (OpenCL compiles its kernels here)
+        trackDump(tracker, frames[0], 0.0); // warm up (OpenCL compiles its kernels here)
 
         double totalMs = 0.0, maxMs = 0.0, maxErr = 0.0, maxDTheta = 0.0;
         int nTimed = 0;
@@ -168,7 +220,7 @@ int main(int argc, char** argv)
             for (size_t i = 0; i < frames.size(); i++) {
                 tracker.reset(); // each frame on its own: the head has to come from the shape
                 Clock::time_point start = Clock::now();
-                FishEllipse ell = tracker.track(frames[i], 0.0);
+                FishEllipse ell = trackDump(tracker, frames[i], 0.0);
                 double ms = msSince(start);
                 totalMs += ms;
                 maxMs = std::max(maxMs, ms);
@@ -199,10 +251,10 @@ int main(int argc, char** argv)
         params.roiRadius = 300;
         FishTracker tracker;
         tracker.setBackground(bg, params);
-        FishEllipse ell = tracker.track(frames[4], 0.0);
+        FishEllipse ell = trackDump(tracker, frames[4], 0.0);
         printf("\nfish outside of the ROI is ignored: %s\n", ell.found ? "FAILED" : "ok");
         if (ell.found) failures++;
-        ell = tracker.track(bg, 0.0);
+        ell = trackDump(tracker, bg, 0.0);
         printf("background alone gives no fish: %s\n", ell.found ? "FAILED" : "ok");
         if (ell.found) failures++;
     }
@@ -252,7 +304,7 @@ int main(int argc, char** argv)
             cv::Moments m = cv::moments(fishOnly, true);
 
             Clock::time_point start = Clock::now();
-            FishEllipse ell = tracker.track(frame, f / fps);
+            FishEllipse ell = trackDump(tracker, frame, f / fps);
             double ms = msSince(start);
             totalMs += ms;
             if (f > 0 && ms > maxMs) { maxMs = ms; maxMsFrame = f; }
@@ -282,7 +334,7 @@ int main(int argc, char** argv)
         // frame without the fish; without it, the fish likelihood has to collapse
         cv::Mat frame = bg.clone();
         drawFish(frame, cx + 1200, cy + 900, 0.3, halfLength, cv::Scalar(0));
-        FishEllipse ell = tracker.track(frame, nFrames / fps);
+        FishEllipse ell = trackDump(tracker, frame, nFrames / fps);
         bool jumpOk = !ell.found;
         printf("fish which jumps 1500 px in one frame, path tracking: %s: %s\n",
                 ell.found ? "found" : "not found", jumpOk ? "ok" : "FAILED");
@@ -296,9 +348,9 @@ int main(int argc, char** argv)
             for (int f = 0; f < 10; f++) {
                 cv::Mat near = bg.clone();
                 drawFish(near, cx + radius, cy + 4.0 * f, PI / 2.0, halfLength, cv::Scalar(0));
-                hard.track(near, f / fps);
+                trackDump(hard, near, f / fps);
             }
-            FishEllipse far = hard.track(frame, 10 / fps);
+            FishEllipse far = trackDump(hard, frame, 10 / fps);
             bool limitOk = !far.found;
             printf("fish which jumps 1500 px in one frame, speed limit %.0f px/s: %s: %s\n",
                     limited.maxSpeed, far.found ? "found" : "not found", limitOk ? "ok" : "FAILED");
@@ -311,9 +363,9 @@ int main(int argc, char** argv)
         for (int f = 0; f < 10; f++) {
             cv::Mat near = bg.clone();
             drawFish(near, cx + radius, cy + 4.0 * f, PI / 2.0, halfLength, cv::Scalar(0));
-            plain.track(near, f / fps);
+            trackDump(plain, near, f / fps);
         }
-        ell = plain.track(frame, 10 / fps);
+        ell = trackDump(plain, frame, 10 / fps);
         jumpOk = ell.found && ell.likelihoodFish < 0.01;
         printf("fish which jumps 1500 px in one frame, no path tracking: fish likelihood %.4f: %s\n",
                 ell.likelihoodFish, jumpOk ? "ok" : "FAILED");
@@ -334,7 +386,7 @@ int main(int argc, char** argv)
             double x = cx - 300 + 3.0 * f, y = cy + 200;
             drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
             cv::circle(frame, cv::Point(cvRound(cx + 500), cvRound(cy - 400)), 55, cv::Scalar(0), -1);
-            ell = tracker.track(frame, f / fps);
+            ell = trackDump(tracker, frame, f / fps);
             if (!ell.found || std::hypot(ell.centerX - x, ell.centerY - y) > 30.0) nWrong++;
         }
         bool ok = nWrong == 0 && ell.maskFrames > FishTracker::MASK_BOOTSTRAP_FRAMES;
@@ -372,7 +424,7 @@ int main(int argc, char** argv)
                 cv::circle(frame, wrong + cv::Point(rng.uniform(-6, 7), rng.uniform(-6, 7)), rng.uniform(20, 45), cv::Scalar(0), -1);
                 if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
             }
-            FishEllipse ell = tracker.track(frame, f / fps);
+            FishEllipse ell = trackDump(tracker, frame, f / fps);
             if (relearnedAt < 0.0 && tracker.getRelearnCount() > 0) relearnedAt = f / fps;
             if (f >= nFrames - 75 && ell.found && std::hypot(ell.centerX - x, ell.centerY - y) < 30.0) nRightAtEnd++;
         }
@@ -403,7 +455,7 @@ int main(int argc, char** argv)
             cv::Mat frame = bg.clone(); // the ghost is gone
             double x = cx - 400 + 2.0 * (f - fishFrom), y = cy + 250;
             if (f >= fishFrom) drawFish(frame, x, y, 0.0, halfLength, cv::Scalar(0));
-            FishEllipse ell = tracker.track(frame, f / fps);
+            FishEllipse ell = trackDump(tracker, frame, f / fps);
             if (forgotAt < 0.0 && tracker.getRelearnCount() > 0) forgotAt = f / fps;
             if (f >= nFrames - 75 && ell.found && std::hypot(ell.centerX - x, ell.centerY - y) < 30.0) nRightAtEnd++;
         }
@@ -437,7 +489,7 @@ int main(int argc, char** argv)
             cv::ellipse(frame, at(0, 0), cv::Size(16, 6), theta * 180.0 / PI, 0, 360, cv::Scalar(std::max(0.0, bgValue - 80.0)), -1); // body
             cv::circle(frame, at(28, 7), 5, cv::Scalar(0), -1); // eyes
             cv::circle(frame, at(28, -7), 5, cv::Scalar(0), -1);
-            FishEllipse ell = tracker.track(frame, f / fps);
+            FishEllipse ell = trackDump(tracker, frame, f / fps);
             if (!ell.found) continue;
             nFound++;
             if (angleDiff(ell.theta, theta) > PI / 2.0) nWrong++;
@@ -460,7 +512,7 @@ int main(int argc, char** argv)
             cv::Mat frame = darkBg.clone();
             drawFish(frame, 500, 500, 1.0, halfLength, cv::Scalar(value));
             tracker.reset();
-            FishEllipse ell = tracker.track(frame, 0.0);
+            FishEllipse ell = trackDump(tracker, frame, 0.0);
             bool ok = ell.found && std::hypot(ell.centerX - 500, ell.centerY - 500) < 30.0; // the centre of the fish is not where it was drawn from
             printf("fish of brightness %d on a background of 60: %s\n", value, ok ? "ok" : "FAILED");
             if (!ok) failures++;
@@ -484,7 +536,7 @@ int main(int argc, char** argv)
         bool foundAtStart = false, foundAtEnd = true;
         double lastFound = -1.0;
         for (int f = 0; f < (int)(8.0 * fps); f++) {
-            FishEllipse ell = tracker.track(bg, f / fps); // the scene without the fish
+            FishEllipse ell = trackDump(tracker, bg, f / fps); // the scene without the fish
             if (f == 5) foundAtStart = ell.found;
             if (ell.found) lastFound = f / fps;
             foundAtEnd = ell.found;
@@ -492,6 +544,97 @@ int main(int argc, char** argv)
         bool ok = foundAtStart && !foundAtEnd;
         printf("ghost in the background fades (fade time 1 s): %s (last seen after %.1f s)\n", ok ? "ok" : "FAILED", lastFound);
         if (!ok) failures++;
+    }
+
+    // A larva in a glass tank, as on the rig: it swims in bouts, rests for longer than
+    // mustMoveWithin (its eyes show it is still the fish), swims along a wall where
+    // the glass mirrors it, is hidden for a second and shows again elsewhere. Dirt
+    // drifts through the tank and a spot (a stimulus) appears in place. The tracker
+    // has to stay on the larva: this covers the rules that reject what is not the fish.
+    {
+        const double half = std::min(1000.0, std::min(cx, cy) - 150.0);
+        if (half >= 400.0) {
+            FishTrackParams params;
+            params.minArea = 60;
+            params.downsampleFactor = 4;
+            params.mergeCells = 6;
+            params.tankLeft = cx - half;
+            params.tankTop = cy - half;
+            params.tankWidth = 2.0 * half;
+            params.tankHeight = 2.0 * half;
+            params.roiType = FISH_ROI_RECTANGLE;
+            params.roiLeft = cx - half - 100.0;
+            params.roiTop = cy - half - 100.0;
+            params.roiWidth = 2.0 * half + 200.0;
+            params.roiHeight = 2.0 * half + 200.0;
+            FishTracker tracker;
+            tracker.setBackground(bg, params);
+            const double fps = 93.0;
+            const double wall = cx + half; // the right wall
+            cv::RNG rng(7);
+            cv::Point2d centre(wall - 330.0, cy);
+            double theta = 0.0;
+            double boutUntil = -1.0, nextBout = 0.2;
+            const int nFrames = (int)(15.5 * fps);
+            int nVisible = 0, nFound = 0, nWrongPlace = 0, nWrongHead = 0, nFoundHidden = 0;
+            double totalMs = 0.0;
+            for (int f = 0; f < nFrames; f++) {
+                const double t = f / fps;
+                // where the larva heads in each part of the run
+                const bool resting = t >= 6.0 && t < 12.0;
+                const bool hidden = t >= 13.0 && t < 14.0;
+                if (f == (int)(14.0 * fps)) {
+                    centre += cv::Point2d(-250.0, 180.0); // shows again elsewhere
+                    nextBout = t + 0.3;
+                }
+                if (!resting && !hidden && t >= nextBout && t > boutUntil) {
+                    double target = t < 3.0 ? 0.0 : t < 5.0 ? PI / 2.0 : t < 6.0 ? PI : rng.uniform(-PI, PI);
+                    theta = target + rng.uniform(-0.3, 0.3);
+                    boutUntil = t + 0.15;
+                    nextBout = t + 0.6;
+                }
+                if (t <= boutUntil) {
+                    centre += (400.0 / fps) * cv::Point2d(std::cos(theta), std::sin(theta));
+                    // it does not swim through the glass
+                    centre.x = std::min(centre.x, wall - 35.0);
+                    centre.y = std::max(cy - half + 90.0, std::min(cy + half - 90.0, centre.y));
+                    centre.x = std::max(centre.x, cx - half + 90.0);
+                }
+                cv::Mat frame = bg.clone();
+                // dirt drifting with the water, about 3 px/s
+                cv::Point2d dirt(cx - 0.5 * half + 3.0 * t, cy + 0.4 * half + 1.0 * t);
+                cv::ellipse(frame, cv::Point(cvRound(dirt.x), cvRound(dirt.y)), cv::Size(14, 7), 30.0, 0, 360,
+                        cv::Scalar(std::max(0.0, bg.at<uchar>(cvRound(dirt.y), cvRound(dirt.x)) - 45.0)), -1);
+                // a spot which appears in place
+                if (t >= 6.5) {
+                    cv::Point spot(cvRound(cx + 0.2 * half), cvRound(cy - 0.5 * half));
+                    cv::circle(frame, spot, 12, cv::Scalar(std::max(0.0, bg.at<uchar>(spot.y, spot.x) - 70.0)), -1);
+                }
+                if (!hidden) {
+                    drawLarva(frame, bg, centre, theta, 1.0);
+                    if (wall - centre.x < 120.0) {
+                        // its image in the glass, beyond the wall
+                        drawLarva(frame, bg, cv::Point2d(2.0 * wall - centre.x, centre.y), PI - theta, 0.6);
+                    }
+                }
+                Clock::time_point start = Clock::now();
+                FishEllipse ell = trackDump(tracker, frame, t);
+                totalMs += msSince(start);
+                cv::Point2d eyes = centre + 28.0 * cv::Point2d(std::cos(theta), std::sin(theta));
+                if (hidden) {
+                    if (ell.found) nFoundHidden++;
+                    continue;
+                }
+                nVisible++;
+                if (!ell.found) continue;
+                nFound++;
+                if (std::hypot(ell.x - eyes.x, ell.y - eyes.y) > 15.0) nWrongPlace++;
+                else if (angleDiff(ell.theta, theta) > PI / 2.0) nWrongHead++;
+            }
+            printf("larva in a tank (bouts, rests, mirror image, dirt, a spot, hidden for 1 s):\n");
+            printf("  found in %d of %d frames it is visible in, elsewhere in %d, head wrong in %d, found while hidden in %d; %.2f ms per frame\n",
+                    nFound, nVisible, nWrongPlace, nWrongHead, nFoundHidden, totalMs / nFrames);
+        }
     }
 
     // rectangle ROI
@@ -504,9 +647,9 @@ int main(int argc, char** argv)
         params.roiHeight = 800;
         FishTracker tracker;
         tracker.setBackground(bg, params);
-        FishEllipse inside = tracker.track(frames[0], 0.0);  // fish at the centre
+        FishEllipse inside = trackDump(tracker, frames[0], 0.0);  // fish at the centre
         tracker.reset();
-        FishEllipse outside = tracker.track(frames[4], 0.0); // fish 700 px off the centre
+        FishEllipse outside = trackDump(tracker, frames[4], 0.0); // fish 700 px off the centre
         bool ok = inside.found && !outside.found;
         printf("rectangle ROI: fish inside is found, fish outside is ignored: %s\n", ok ? "ok" : "FAILED");
         if (!ok) failures++;

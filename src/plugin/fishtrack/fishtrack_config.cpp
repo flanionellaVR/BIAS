@@ -110,7 +110,29 @@ namespace bias
         configMap.insert("numFish", track.numFish);
         configMap.insert("minLitFraction", track.minLitFraction);
         configMap.insert("splitAreaFactor", track.splitAreaFactor);
-        configMap.insert("fishLostAfter", track.fishLostAfter);
+        configMap.insert("fishType", QString::fromStdString(fishTypeToString(track.fishType)));
+        configMap.insert("lostAfter", track.lostAfter);
+        configMap.insert("positionPoint", QString::fromStdString(fishPositionPointToString(track.positionPoint)));
+        configMap.insert("headWeightOutline", track.headWeightOutline);
+        configMap.insert("headWeightFeatures", track.headWeightFeatures);
+        configMap.insert("headWeightModel", track.headWeightModel);
+        configMap.insert("headModelVoteFull", track.headModelVoteFull);
+        configMap.insert("headWeightEyes", track.headWeightEyes);
+        configMap.insert("headWeightMass", track.headWeightMass);
+        configMap.insert("headWeightShape", track.headWeightShape);
+        configMap.insert("headWeightMotion", track.headWeightMotion);
+        configMap.insert("headWeightContinuity", track.headWeightContinuity);
+        configMap.insert("headWeightTail", track.headWeightTail);
+        configMap.insert("headMotionWindow", track.headMotionWindow);
+        configMap.insert("headMotionMinMove", track.headMotionMinMove);
+        configMap.insert("headFlipTime", track.headFlipTime);
+        configMap.insert("headFlipThreshold", track.headFlipThreshold);
+        configMap.insert("minHeadVoteForLearning", track.minHeadVoteForLearning);
+        configMap.insert("learnClearance", track.learnClearance);
+        configMap.insert("learnNeedsHeadAtStart", track.learnNeedsHeadAtStart);
+        configMap.insert("likelihoodFromContrast", track.likelihoodFromContrast);
+        configMap.insert("pathResumeNear", track.pathResumeNear);
+        configMap.insert("fadeRestingFish", track.fadeRestingFish);
         configMap.insert("maxArea", track.maxArea);
         configMap.insert("maxAreaFactor", track.maxAreaFactor);
         configMap.insert("shapeSigma", track.shapeSigma);
@@ -158,6 +180,26 @@ namespace bias
             else { rtnStatus.success = false; rtnStatus.appendMessage(QString("unable to convert %1 to string").arg(key)); }
         };
 
+        // The kind of fish first: it presets the settings which depend on it, and those
+        // given in the map are set after it. A map with numFish but without fishType is
+        // from before there was this setting: a larva with one fish, adults with several.
+        if (configMap.contains("fishType")) {
+            FishType fishType = track.fishType;
+            if (fishTypeFromString(configMap["fishType"].toString().toLower().toStdString(), fishType)) {
+                applyFishType(fishType, track);
+            }
+            else {
+                rtnStatus.success = false;
+                rtnStatus.appendMessage(QString("unknown fishType %1").arg(configMap["fishType"].toString()));
+            }
+        }
+        else if (configMap.contains("numFish")) {
+            bool ok = false;
+            int numFish = configMap["numFish"].toInt(&ok);
+            if (ok) {
+                applyFishType(numFish > 1 ? FISH_TYPE_ADULT : FISH_TYPE_LARVA, track);
+            }
+        }
         readBool("computeBgMode", computeBgMode);
         readString("bgImageFilePath", bgImageFilePath);
         readInt("nFramesSkipBgEst", nFramesSkipBgEst, 1);
@@ -226,7 +268,35 @@ namespace bias
         readInt("numFish", track.numFish, 1);
         readDouble("minLitFraction", track.minLitFraction);
         readDouble("splitAreaFactor", track.splitAreaFactor);
-        readDouble("fishLostAfter", track.fishLostAfter);
+        // "fishLostAfter" was the name of lostAfter for several fish before there was one tracker for both
+        readDouble("fishLostAfter", track.lostAfter);
+        readDouble("lostAfter", track.lostAfter);
+        if (configMap.contains("positionPoint")) {
+            if (!fishPositionPointFromString(configMap["positionPoint"].toString().toStdString(), track.positionPoint)) {
+                rtnStatus.success = false;
+                rtnStatus.appendMessage(QString("unknown positionPoint %1").arg(configMap["positionPoint"].toString()));
+            }
+        }
+        readDouble("headWeightOutline", track.headWeightOutline);
+        readDouble("headWeightFeatures", track.headWeightFeatures);
+        readDouble("headWeightModel", track.headWeightModel);
+        readDouble("headModelVoteFull", track.headModelVoteFull);
+        readDouble("headWeightEyes", track.headWeightEyes);
+        readDouble("headWeightMass", track.headWeightMass);
+        readDouble("headWeightShape", track.headWeightShape);
+        readDouble("headWeightMotion", track.headWeightMotion);
+        readDouble("headWeightContinuity", track.headWeightContinuity);
+        readDouble("headWeightTail", track.headWeightTail);
+        readDouble("headMotionWindow", track.headMotionWindow);
+        readDouble("headMotionMinMove", track.headMotionMinMove);
+        readDouble("headFlipTime", track.headFlipTime);
+        readDouble("headFlipThreshold", track.headFlipThreshold);
+        readDouble("minHeadVoteForLearning", track.minHeadVoteForLearning);
+        readDouble("learnClearance", track.learnClearance);
+        readBool("learnNeedsHeadAtStart", track.learnNeedsHeadAtStart);
+        readBool("likelihoodFromContrast", track.likelihoodFromContrast);
+        readBool("pathResumeNear", track.pathResumeNear);
+        readBool("fadeRestingFish", track.fadeRestingFish);
         readDouble("maxArea", track.maxArea);
         readDouble("maxAreaFactor", track.maxAreaFactor);
         readDouble("shapeSigma", track.shapeSigma);

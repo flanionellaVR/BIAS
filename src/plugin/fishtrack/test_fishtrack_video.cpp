@@ -118,6 +118,7 @@ int main(int argc, char** argv)
     long start = 0, count = -1;
     int overlayEvery = 0;
     bool crop = false;
+    long debugFrom = -1, debugTo = -1; // frames whose candidates are printed
     std::map<std::string, std::function<void(const std::string&)>> keys = {
         {"numFish", [&](const std::string& v) { params.numFish = std::stoi(v); }},
         {"algorithm", [&](const std::string& v) { fishTrackAlgorithmFromString(v, params.algorithm); }},
@@ -138,7 +139,7 @@ int main(int argc, char** argv)
         {"reachSlack", [&](const std::string& v) { params.reachSlack = std::stod(v); }},
         {"areaSigma", [&](const std::string& v) { params.areaSigma = std::stod(v); }},
         {"splitAreaFactor", [&](const std::string& v) { params.splitAreaFactor = std::stod(v); }},
-        {"fishLostAfter", [&](const std::string& v) { params.fishLostAfter = std::stod(v); }},
+        {"fishLostAfter", [&](const std::string& v) { params.lostAfter = std::stod(v); }}, // its name before the merge
         {"speedScale", [&](const std::string& v) { params.speedScale = std::stod(v); }},
         {"mustMoveWithin", [&](const std::string& v) { params.mustMoveWithin = std::stod(v); }},
         {"moveToAcquireAfter", [&](const std::string& v) { params.moveToAcquireAfter = std::stod(v); }},
@@ -182,6 +183,31 @@ int main(int argc, char** argv)
                 params.roiType = FISH_ROI_RECTANGLE;
                 params.roiLeft = values[0]; params.roiTop = values[1]; params.roiWidth = values[2]; params.roiHeight = values[3];
             } }},
+        {"headWeightOutline", [&](const std::string& v) { params.headWeightOutline = std::stod(v); }},
+        {"headWeightFeatures", [&](const std::string& v) { params.headWeightFeatures = std::stod(v); }},
+        {"headWeightModel", [&](const std::string& v) { params.headWeightModel = std::stod(v); }},
+        {"headModelVoteFull", [&](const std::string& v) { params.headModelVoteFull = std::stod(v); }},
+        {"headWeightEyes", [&](const std::string& v) { params.headWeightEyes = std::stod(v); }},
+        {"headWeightMass", [&](const std::string& v) { params.headWeightMass = std::stod(v); }},
+        {"headWeightShape", [&](const std::string& v) { params.headWeightShape = std::stod(v); }},
+        {"headWeightMotion", [&](const std::string& v) { params.headWeightMotion = std::stod(v); }},
+        {"headWeightContinuity", [&](const std::string& v) { params.headWeightContinuity = std::stod(v); }},
+        {"headWeightTail", [&](const std::string& v) { params.headWeightTail = std::stod(v); }},
+        {"headMotionWindow", [&](const std::string& v) { params.headMotionWindow = std::stod(v); }},
+        {"headMotionMinMove", [&](const std::string& v) { params.headMotionMinMove = std::stod(v); }},
+        {"headFlipTime", [&](const std::string& v) { params.headFlipTime = std::stod(v); }},
+        {"headFlipThreshold", [&](const std::string& v) { params.headFlipThreshold = std::stod(v); }},
+        {"minHeadVoteForLearning", [&](const std::string& v) { params.minHeadVoteForLearning = std::stod(v); }},
+        {"learnClearance", [&](const std::string& v) { params.learnClearance = std::stod(v); }},
+        {"distanceFloor", [&](const std::string& v) { params.distanceFloor = std::stod(v); }},
+        {"learnNeedsHeadAtStart", [&](const std::string& v) { params.learnNeedsHeadAtStart = std::stoi(v) != 0; }},
+        {"likelihoodFromContrast", [&](const std::string& v) { params.likelihoodFromContrast = std::stoi(v) != 0; }},
+        {"pathResumeNear", [&](const std::string& v) { params.pathResumeNear = std::stoi(v) != 0; }},
+        {"fadeRestingFish", [&](const std::string& v) { params.fadeRestingFish = std::stoi(v) != 0; }},
+        {"positionPoint", [&](const std::string& v) { fishPositionPointFromString(v, params.positionPoint); }},
+        {"fishType", [&](const std::string&) {}}, // applied before the other settings, see below
+        {"debugFrom", [&](const std::string& v) { debugFrom = std::stol(v); }},
+        {"debugTo", [&](const std::string& v) { debugTo = std::stol(v); }},
         {"bg", [&](const std::string& v) { bgPath = v; }},
         {"bgFrames", [&](const std::string& v) { bgFrames = std::stoi(v); }},
         {"fps", [&](const std::string& v) { fps = std::stod(v); }},
@@ -190,6 +216,26 @@ int main(int argc, char** argv)
         {"overlayEvery", [&](const std::string& v) { overlayEvery = std::stoi(v); }},
         {"crop", [&](const std::string& v) { crop = std::stoi(v) != 0; }},
     };
+    // The kind of fish presets the settings which depend on it; the other settings
+    // are set after it. Not given: a larva with one fish, an adult with several (what
+    // the two rigs used before there was this setting).
+    {
+        int numFish = 1;
+        FishType fishType = FISH_TYPE_LARVA;
+        bool given = false;
+        for (int i = 3; i < argc; i++) {
+            std::string arg = argv[i];
+            if (arg.compare(0, 8, "numFish=") == 0) numFish = std::stoi(arg.substr(8));
+            if (arg.compare(0, 9, "fishType=") == 0) {
+                if (!fishTypeFromString(arg.substr(9), fishType)) {
+                    fprintf(stderr, "unknown fish type %s\n", arg.substr(9).c_str());
+                    return 2;
+                }
+                given = true;
+            }
+        }
+        applyFishType(given ? fishType : (numFish > 1 ? FISH_TYPE_ADULT : FISH_TYPE_LARVA), params);
+    }
     for (int i = 3; i < argc; i++) {
         std::string arg = argv[i];
         size_t eq = arg.find('=');
@@ -270,6 +316,16 @@ int main(int argc, char** argv)
         double t = n / fps;
         auto t0 = std::chrono::steady_clock::now();
         std::vector<FishEllipse> fishes = tracker.trackAll(cropped, t);
+        if (n >= debugFrom && n <= debugTo) {
+            printf("frame %ld:", n);
+            for (const FishEllipse& f : fishes) printf(" [%s %.0f,%.0f mask %d]", f.found ? "found" : "none", f.x, f.y, f.maskFrames);
+            printf("\n");
+            for (const FishEllipse& c : tracker.getLastCandidates()) {
+                printf("    candidate %.0f,%.0f a %.1f b %.1f area %.0f: contrast %.3f area %.3f elongation %.3f distance %.3f mask %.3f -> %.4f\n",
+                        c.x, c.y, c.a, c.b, c.area, c.likelihoodContrast, c.likelihoodArea, c.likelihoodElongation,
+                        c.likelihoodDistance, c.likelihoodMask, c.likelihood);
+            }
+        }
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         for (FishEllipse& f : fishes) {
             f.x += cropRect.x;
