@@ -59,6 +59,10 @@ namespace bias
     // was gathered for this long (s)
     // growThreshold: the most a candidate may grow, in its area
     static const double GROW_MAX_FACTOR = 5.0;
+    // headingFilterHz: the low pass of how fast the heading turns (Hz), and from which
+    // turn in one frame on the heading is taken as it is (rad): turned to the other end
+    static const double HEADING_FILTER_RATE_HZ = 1.0;
+    static const double HEADING_FILTER_MAX_TURN = 2.0;
     // predictFor: the speed of a fish is the mean of its steps over about this long (s),
     // and it is only known while the fish is found without gaps longer than this (s)
     static const double PREDICT_SPEED_TIME = 0.03;
@@ -271,6 +275,8 @@ namespace bias
         params.minHeadVoteForLearning = larva.minHeadVoteForLearning;
         params.learnNeedsHeadAtStart = larva.learnNeedsHeadAtStart;
         params.positionPoint = larva.positionPoint;
+        params.headingFilterHz = larva.headingFilterHz;
+        params.headingFilterBeta = larva.headingFilterBeta;
         params.fitPosition = larva.fitPosition;
         params.fadeRestingFish = larva.fadeRestingFish;
         params.speedScale = larva.speedScale;
@@ -335,6 +341,12 @@ namespace bias
             // is taken from its bright features, and its head end is reported
             params.fitPosition = true;
             params.positionPoint = FISH_POSITION_HEAD;
+            // The axis of the blob wobbles by a few degrees from frame to frame, and the
+            // head end is 25 px from the middle of the fish: the heading reported is
+            // smoothed. 20 Hz while the fish holds its heading (10 Hz was no steadier),
+            // rising with the speed of a turn.
+            params.headingFilterHz = 20.0;
+            params.headingFilterBeta = 3.0;
             params.fadeRestingFish = false;
             // they swim up to 30 pixels per frame at 150 frames per second
             params.speedScale = 2000.0;
@@ -756,6 +768,7 @@ namespace bias
         f.haveLastResult = false;
         f.haveSpeed = false;
         f.axislessHistory.clear();
+        f.haveSmoothTheta = false;
     }
 
     // In a place where something was learned which did not move, while the
@@ -2690,11 +2703,39 @@ namespace bias
         }
 
         // The point of the fish which is reported
-        const double c = std::cos(result.theta), s = std::sin(result.theta);
+        double c = std::cos(result.theta), s = std::sin(result.theta);
         const double a = std::max(1.0, result.a);
         // the middle of the frame of its model (fitPosition), else the centre of its mass
         result.bodyX = result.x + fitShift * c;
         result.bodyY = result.y + fitShift * s;
+        if (params_.headingFilterHz > 0.0) {
+            // the heading reported is smoothed; the points along the fish are laid along it
+            const double step = timeStamp - f.smoothThetaTime;
+            const double turn = std::remainder(result.theta - f.smoothTheta, 2.0 * FISH_PI);
+            if (!f.haveSmoothTheta || !followed || step <= 0.0 || step > MAX_GAP_FOR_HEAD_CONTINUITY
+                    || std::abs(turn) > HEADING_FILTER_MAX_TURN) {
+                // a new start, or turned to the other end: as it is
+                f.smoothTheta = result.theta;
+                f.smoothThetaRate = 0.0;
+            }
+            else {
+                const double rateAlpha = 1.0 / (1.0 + 1.0 / (2.0 * FISH_PI * HEADING_FILTER_RATE_HZ * step));
+                f.smoothThetaRate += rateAlpha * (turn / step - f.smoothThetaRate);
+                const double cutOff = params_.headingFilterHz + params_.headingFilterBeta * std::abs(f.smoothThetaRate);
+                const double alpha = 1.0 / (1.0 + 1.0 / (2.0 * FISH_PI * cutOff * step));
+                f.smoothTheta = std::remainder(f.smoothTheta + alpha * turn, 2.0 * FISH_PI);
+            }
+            f.haveSmoothTheta = true;
+            f.smoothThetaTime = timeStamp;
+            result.theta = f.smoothTheta;
+            c = std::cos(result.theta);
+            s = std::sin(result.theta);
+            if (params_.positionPoint == FISH_POSITION_HEAD) {
+                // the head end: from the body point on along the smoothed heading
+                result.x = result.bodyX - fitShift * c;
+                result.y = result.bodyY - fitShift * s;
+            }
+        }
         if (params_.positionPoint == FISH_POSITION_EYES) {
             // between its eyes. Where they are not seen, where they were within the fish
             // (along and across its axis) while they were seen.

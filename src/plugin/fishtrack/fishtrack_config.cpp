@@ -140,6 +140,8 @@ namespace bias
         configMap.insert("growReach", track.growReach);
         configMap.insert("bgKeepLost", track.bgKeepLost);
         configMap.insert("predictFor", track.predictFor);
+        configMap.insert("headingFilterHz", track.headingFilterHz);
+        configMap.insert("headingFilterBeta", track.headingFilterBeta);
         configMap.insert("likelihoodFromPeak", track.likelihoodFromPeak);
         configMap.insert("peakSigma", track.peakSigma);
         configMap.insert("minPeak", track.minPeak);
@@ -322,6 +324,8 @@ namespace bias
         readDouble("growReach", track.growReach);
         readDouble("bgKeepLost", track.bgKeepLost);
         readDouble("predictFor", track.predictFor);
+        readDouble("headingFilterHz", track.headingFilterHz);
+        readDouble("headingFilterBeta", track.headingFilterBeta);
         readBool("likelihoodFromPeak", track.likelihoodFromPeak);
         readDouble("peakSigma", track.peakSigma);
         readDouble("minPeak", track.minPeak);

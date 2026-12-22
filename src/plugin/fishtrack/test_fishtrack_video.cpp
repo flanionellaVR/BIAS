@@ -215,6 +215,8 @@ int main(int argc, char** argv)
         {"bgKeepLost", [&](const std::string& v) { params.bgKeepLost = std::stod(v); }},
         {"stealAfterStill", [&](const std::string& v) { params.stealAfterStill = std::stod(v); }},
         {"predictFor", [&](const std::string& v) { params.predictFor = std::stod(v); }},
+        {"headingFilterHz", [&](const std::string& v) { params.headingFilterHz = std::stod(v); }},
+        {"headingFilterBeta", [&](const std::string& v) { params.headingFilterBeta = std::stod(v); }},
         {"likelihoodFromPeak", [&](const std::string& v) { params.likelihoodFromPeak = std::stoi(v) != 0; }},
         {"peakSigma", [&](const std::string& v) { params.peakSigma = std::stod(v); }},
         {"minPeak", [&](const std::string& v) { params.minPeak = std::stod(v); }},

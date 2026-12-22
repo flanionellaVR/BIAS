@@ -356,6 +356,14 @@ namespace bias
         // the fish (0.4 just above the threshold, 0.8 at twice the threshold). Off for
         // fish which are hardly above the threshold all the time.
         bool likelihoodFromContrast = true;
+        // The heading reported (theta) is smoothed: a low pass whose cut-off is
+        // headingFilterHz while the fish does not turn and rises by headingFilterBeta Hz
+        // per rad/s it turns at (a "one-euro" filter), so that a turn is followed with
+        // little delay and a fish which holds its heading is steady. The head end
+        // reported (FISH_POSITION_HEAD) lies along this heading. A heading turned to
+        // the other end is taken at once. 0: off, theta is the heading of the frame.
+        double headingFilterHz = 0.0;
+        double headingFilterBeta = 3.0;
         // Which point of the fish x, y is
         FishPositionPoint positionPoint = FISH_POSITION_EYES;
         // The place of the fish along its axis is taken from its features, not from the
@@ -654,6 +662,9 @@ namespace bias
                 // how far ahead of the centre of its blob its head end last was (pixels)
                 bool haveHeadOffset = false;
                 double headOffset = 0.0;
+                // headingFilterHz: the smoothed heading, how fast it turns (rad/s), and when
+                bool haveSmoothTheta = false;
+                double smoothTheta = 0.0, smoothThetaRate = 0.0, smoothThetaTime = 0.0;
                 // headMinElongation: where its blob was (x, y, time) in the last frames in
                 // a row in which it had no axis
                 std::deque<cv::Point3d> axislessHistory;
