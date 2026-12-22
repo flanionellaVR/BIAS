@@ -119,6 +119,7 @@ int main(int argc, char** argv)
     int overlayEvery = 0;
     bool crop = false;
     long debugFrom = -1, debugTo = -1; // frames whose candidates are printed
+    std::vector<long> dumpFrames;
     int candidatesEvery = 0;           // every n-th frame all candidates are written to candidates.csv
     std::map<std::string, std::function<void(const std::string&)>> keys = {
         {"numFish", [&](const std::string& v) { params.numFish = std::stoi(v); }},
@@ -197,6 +198,9 @@ int main(int argc, char** argv)
         {"headMotionWindow", [&](const std::string& v) { params.headMotionWindow = std::stod(v); }},
         {"headMotionMinMove", [&](const std::string& v) { params.headMotionMinMove = std::stod(v); }},
         {"headFlipTime", [&](const std::string& v) { params.headFlipTime = std::stod(v); }},
+        {"headFlipStillTime", [&](const std::string& v) { params.headFlipStillTime = std::stod(v); }},
+        {"headSlowMotion", [&](const std::string& v) { params.headSlowMotion = std::stod(v); }},
+        {"headMinElongation", [&](const std::string& v) { params.headMinElongation = std::stod(v); }},
         {"headFlipThreshold", [&](const std::string& v) { params.headFlipThreshold = std::stod(v); }},
         {"minHeadVoteForLearning", [&](const std::string& v) { params.minHeadVoteForLearning = std::stod(v); }},
         {"learnClearance", [&](const std::string& v) { params.learnClearance = std::stod(v); }},
@@ -224,6 +228,18 @@ int main(int argc, char** argv)
         {"positionPoint", [&](const std::string& v) { fishPositionPointFromString(v, params.positionPoint); }},
         {"fishType", [&](const std::string&) {}}, // applied before the other settings, see below
         {"candidatesEvery", [&](const std::string& v) { candidatesEvery = std::stoi(v); }},
+        {"dumpFrames", [&](const std::string& v) {
+            // frames of which a crop around each fish is written: the frame, its
+            // difference to the background (4 x, gray is none) and where that is more
+            // than 4 gray levels brighter (white) or darker (black)
+            size_t at = 0;
+            while (at < v.size()) {
+                size_t comma = v.find(',', at);
+                if (comma == std::string::npos) comma = v.size();
+                dumpFrames.push_back(std::stol(v.substr(at, comma - at)));
+                at = comma + 1;
+            }
+        }},
         {"debugFrom", [&](const std::string& v) { debugFrom = std::stol(v); }},
         {"debugTo", [&](const std::string& v) { debugTo = std::stol(v); }},
         {"bg", [&](const std::string& v) { bgPath = v; }},
@@ -393,6 +409,39 @@ int main(int argc, char** argv)
                 else fprintf(extra, ",0,,");
             }
             fprintf(extra, "\n");
+        }
+        if (std::find(dumpFrames.begin(), dumpFrames.end(), n) != dumpFrames.end()) {
+            const cv::Mat& background = tracker.getBackground();
+            for (size_t i = 0; i < fishes.size(); i++) {
+                const FishEllipse& f = fishes[i];
+                if (!f.found) continue;
+                const int S = 100;
+                cv::Rect box(cvRound(f.centerX - cropRect.x) - S / 2, cvRound(f.centerY - cropRect.y) - S / 2, S, S);
+                box &= cv::Rect(0, 0, cropped.cols, cropped.rows);
+                if (box.area() == 0) continue;
+                cv::Mat a16, b16, diff, shown, sign, stretched, row;
+                cropped(box).convertTo(a16, CV_16S);
+                background(box).convertTo(b16, CV_16S);
+                cv::Mat d = a16 - b16;
+                d.convertTo(shown, CV_8U, 4.0, 128.0);
+                sign = cv::Mat(box.size(), CV_8U, cv::Scalar(128));
+                cv::Mat smooth;
+                cv::blur(d, smooth, cv::Size(3, 3));
+                sign.setTo(255, smooth > 4);
+                sign.setTo(0, smooth < -4);
+                cropped(box).convertTo(stretched, CV_8U, 4.0, -220.0);
+                std::vector<cv::Mat> panels = { stretched, shown, sign };
+                cv::hconcat(panels, row);
+                cv::resize(row, row, cv::Size(), 5.0, 5.0, cv::INTER_NEAREST);
+                cv::cvtColor(row, row, cv::COLOR_GRAY2BGR);
+                // the heading reported, from the centre of the blob
+                cv::Point2d c(5.0 * (f.centerX - cropRect.x - box.x), 5.0 * (f.centerY - cropRect.y - box.y));
+                cv::arrowedLine(row, c, c + 5.0 * 1.5 * f.a * cv::Point2d(std::cos(f.theta), std::sin(f.theta)), cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
+                cv::ellipse(row, cv::RotatedRect(cv::Point2f((float)c.x, (float)c.y), cv::Size2f((float)(10.0 * f.a), (float)(10.0 * f.b)), (float)(f.theta * 180.0 / 3.14159265)), cv::Scalar(0, 200, 255), 1, cv::LINE_AA);
+                char name[64];
+                snprintf(name, sizeof(name), "/dump_%06ld_fish%d.png", n, (int)i + 1);
+                cv::imwrite(outDir + name, row);
+            }
         }
         bool lit = tracker.lastFrameLit();
         int found = 0;

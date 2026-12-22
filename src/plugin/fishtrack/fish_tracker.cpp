@@ -260,6 +260,9 @@ namespace bias
         params.headMotionWindow = larva.headMotionWindow;
         params.headMotionMinMove = larva.headMotionMinMove;
         params.headFlipTime = larva.headFlipTime;
+        params.headFlipStillTime = larva.headFlipStillTime;
+        params.headSlowMotion = larva.headSlowMotion;
+        params.headMinElongation = larva.headMinElongation;
         params.headFlipThreshold = larva.headFlipThreshold;
         params.headSlowTime = larva.headSlowTime;
         params.headSlowTail = larva.headSlowTail;
@@ -299,7 +302,10 @@ namespace bias
             params.headWeightModel = 2.0;
             params.headWeightEyes = 0.0;
             params.headWeightShape = 0.0;
-            params.headWeightMotion = 0.7;
+            // The way it swims is the surest cue (right in 98 to 99% of the frames in
+            // which it is seen, also in dim light, where the model was right in 64 to
+            // 100% of them): it outweighs the model.
+            params.headWeightMotion = 3.0;
             params.headMotionWindow = 0.1;
             params.headWeightContinuity = 0.0;
             // The faint tail is right in two frames of three only, and the bright mass
@@ -313,7 +319,16 @@ namespace bias
             params.headSlowTail = 1.0;
             params.headSlowMass = -1.0;
             params.headSlowReverse = 0.3;
+            params.headSlowMotion = 4.0;
             params.headFlipTime = 0.1;
+            // while it is not seen to swim, the other cues have to speak against its
+            // heading for about a second: it does not turn round on the spot
+            params.headFlipStillTime = 1.0;
+            // In dim light the body can be darker than the background while its
+            // brightest part (the ring) is brighter: the blob is then that part alone,
+            // nearly round (a quarter of the frames of a recording at night), and its
+            // axis is noise.
+            params.headMinElongation = 1.25;
             params.minHeadVoteForLearning = 0.5;
             params.learnNeedsHeadAtStart = true;
             // its faint rear comes and goes above the threshold: the place of the fish
@@ -740,6 +755,7 @@ namespace bias
         f.haveRest = false;
         f.haveLastResult = false;
         f.haveSpeed = false;
+        f.axislessHistory.clear();
     }
 
     // In a place where something was learned which did not move, while the
@@ -2279,7 +2295,9 @@ namespace bias
                 bool keepAxis = std::cos(f.prevTheta - e.theta) >= 0.0;
                 double against = keepAxis ? -vote : vote;
                 double dt = std::max(0.0, timeStamp - f.prevTime);
-                double alpha = 1.0 - std::exp(-dt / params_.headFlipTime);
+                // a fish which is not seen to swim does not turn round: slower
+                double flipTime = params_.headFlipStillTime > 0.0 && cues.motion == 0.0 ? params_.headFlipStillTime : params_.headFlipTime;
+                double alpha = 1.0 - std::exp(-dt / flipTime);
                 f.flipEvidence += alpha * (against - f.flipEvidence);
                 if (f.flipEvidence > params_.headFlipThreshold) {
                     keepAxis = !keepAxis;
@@ -2414,7 +2432,35 @@ namespace bias
         }
         bool flip = false;
         HeadCues cues;
+        const double flipEvidenceBefore = f.flipEvidence;
         const double vote = headVote(f, fish, scored, useMask, followed, frame, timeStamp, flip, cues);
+        // headMinElongation: a blob with no axis to go by
+        const bool noAxis = params_.headMinElongation > 0.0 && followed
+                && fish.ellipse.a < params_.headMinElongation * std::max(1e-6, fish.ellipse.b);
+        double swumX = 0.0, swumY = 0.0;
+        bool swims = false;
+        if (noAxis) {
+            f.flipEvidence = flipEvidenceBefore; // the votes were for an axis which is none
+            // The way it swam over the last headMotionWindow, if that is further than half
+            // the semi-axis of the whole fish. Only frames with such a blob are compared:
+            // its centre is the brightest part of the fish, that of a whole blob is not,
+            // and the step between the two is not the fish swimming.
+            const double window = params_.headMotionWindow > 0.0 ? params_.headMotionWindow : 0.1;
+            while (!f.axislessHistory.empty() && timeStamp - f.axislessHistory.front().z > window) {
+                f.axislessHistory.pop_front();
+            }
+            if (!f.axislessHistory.empty()) {
+                const cv::Point3d& then = f.axislessHistory.front();
+                swumX = result.x - then.x;
+                swumY = result.y - then.y;
+                double wholeA = useMask ? MASK_WIDTH * model.cellSize / MASK_LENGTH_IN_SEMI_AXES : result.a;
+                swims = std::hypot(swumX, swumY) > params_.headMotionMinMove * std::max(1.0, wholeA);
+            }
+            f.axislessHistory.emplace_back(result.x, result.y, timeStamp);
+        }
+        else {
+            f.axislessHistory.clear();
+        }
         result.cueAxis = cues.axis;
         result.cueTail = cues.tail;
         result.cueModel = cues.model;
@@ -2433,6 +2479,10 @@ namespace bias
         result.theta = std::remainder(result.theta, 2.0 * FISH_PI);
         // how much the votes of this frame agree with the heading
         double agreement = flip ? -vote : vote;
+        if (noAxis) {
+            result.theta = std::remainder(swims ? std::atan2(swumY, swumX) : f.prevTheta, 2.0 * FISH_PI);
+            agreement = 0.0; // nothing is learned from such a frame
+        }
 
         // The slow evidence for the head (headSlowTime): the cues which do not depend
         // on the model, the faint tail and the side the mass lies on, are wrong in many
@@ -2450,12 +2500,14 @@ namespace bias
             }
             const double rel = flip ? -1.0 : 1.0; // the cues are for the end cues.axis
             const double massSide = std::max(-1.0, std::min(1.0, cues.mass / HEAD_SLOW_MASS_FULL));
-            const double evidence = rel * (params_.headSlowTail * cues.tail + params_.headSlowMass * massSide);
-            const double step = followed ? std::max(0.0, std::min(0.1, timeStamp - f.prevTime)) : 0.0;
+            const double evidence = rel * (params_.headSlowTail * cues.tail + params_.headSlowMass * massSide
+                    + params_.headSlowMotion * cues.motion);
+            // (a blob with no axis has no cues for its ends)
+            const double step = followed && !noAxis ? std::max(0.0, std::min(0.1, timeStamp - f.prevTime)) : 0.0;
             const double alpha = 1.0 - std::exp(-step / params_.headSlowTime);
             f.slowEvidence += alpha * (evidence - f.slowEvidence);
             f.slowSeconds += step;
-            if (f.slowSeconds >= params_.headSlowTime && f.slowEvidence < -params_.headSlowReverse) {
+            if (!noAxis && f.slowSeconds >= params_.headSlowTime && f.slowEvidence < -params_.headSlowReverse) {
                 reversed = true;
                 flip = !flip;
                 result.theta = std::remainder(result.theta + FISH_PI, 2.0 * FISH_PI);
@@ -2476,6 +2528,34 @@ namespace bias
             fitted = flip ? fish.fitFlip : fish.fitKeep;
             fitShift = flip ? fish.fitShiftFlip : fish.fitShiftKeep;
             result.fitQuality = flip ? fish.fitQualityFlip : fish.fitQualityKeep;
+        }
+        bool placedByPeak = false;
+        if (noAxis) {
+            // The blob is the brightest part of the fish: the middle of the frame of its
+            // model is as far ahead of it as that part lies behind the middle in the model.
+            fitted = false;
+            fitShift = 0.0;
+            result.fitQuality = 0.0;
+            if (params_.fitPosition && useMask && model.featureFrames > 0 && !model.features.empty()) {
+                int brightest = -1;
+                double most = 0.0;
+                for (int u = 1; u + 1 < MASK_WIDTH; u++) {
+                    double sum = 0.0;
+                    for (int v = 0; v < MASK_HEIGHT; v++) {
+                        for (int du = -1; du <= 1; du++) {
+                            sum += std::abs((double)model.features.at<float>(v, u + du));
+                        }
+                    }
+                    if (sum > most) {
+                        most = sum;
+                        brightest = u;
+                    }
+                }
+                if (brightest >= 0) {
+                    fitShift = -(brightest - MASK_WIDTH / 2 + 0.5 + MASK_SHIFT_CELLS) * model.cellSize;
+                    placedByPeak = true;
+                }
+            }
         }
         result.fitted = fitted;
 
@@ -2646,7 +2726,7 @@ namespace bias
             // this frame, as far ahead of the centre as it last was; before there is a
             // mask, the front end of the ellipse.
             double front = f.haveHeadOffset ? f.headOffset : a;
-            if (useMask && (fitted || !params_.fitPosition)) {
+            if (useMask && (fitted || placedByPeak || !params_.fitPosition)) {
                 for (int u = MASK_WIDTH - 1; u >= 0; u--) {
                     double most = 0.0;
                     for (int v = 0; v < MASK_HEIGHT; v++) {
@@ -2654,8 +2734,10 @@ namespace bias
                     }
                     if (most >= 0.5) {
                         front = fitShift + (u - MASK_WIDTH / 2 + 1.0 + MASK_SHIFT_CELLS) * model.cellSize;
-                        f.headOffset = front;
-                        f.haveHeadOffset = true;
+                        if (!placedByPeak) {
+                            f.headOffset = front;
+                            f.haveHeadOffset = true;
+                        }
                         break;
                     }
                 }

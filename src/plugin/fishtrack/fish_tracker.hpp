@@ -301,6 +301,10 @@ namespace bias
         // end only once the running mean of the votes for it (over about this many
         // seconds) exceeds headFlipThreshold.
         double headFlipTime = 0.0;
+        // ... and while the fish is not seen to swim (no motion cue), over this long
+        // instead: a fish does not turn round on the spot, so the other cues have to
+        // speak against its heading for longer. 0: headFlipTime.
+        double headFlipStillTime = 0.0;
         double headFlipThreshold = 0.8;
         // The slow evidence for the head: the running mean, over about headSlowTime
         // seconds, of the cues which do not depend on the model: headSlowTail times the
@@ -314,6 +318,14 @@ namespace bias
         double headSlowTail = 1.0;
         double headSlowMass = 0.0;
         double headSlowReverse = 0.15;
+        // The weight of the way it swims (the motion cue) in the slow evidence.
+        double headSlowMotion = 0.0;
+        // A blob less elongated than this (semi-major over semi-minor axis) has no
+        // axis to go by: only the brightest part of the fish passed the threshold.
+        // The heading is then the way the fish swims, or the heading it had; its body
+        // point is where the model has it from its brightest part, and nothing is
+        // learned from the frame. 0: off.
+        double headMinElongation = 0.0;
         // A frame is learned only if the votes agree with the heading by at least this
         // much, and the fish did not turn around against the frame before ...
         double minHeadVoteForLearning = 0.3;
@@ -642,6 +654,9 @@ namespace bias
                 // how far ahead of the centre of its blob its head end last was (pixels)
                 bool haveHeadOffset = false;
                 double headOffset = 0.0;
+                // headMinElongation: where its blob was (x, y, time) in the last frames in
+                // a row in which it had no axis
+                std::deque<cv::Point3d> axislessHistory;
                 // headSlowTime: the running mean of the model-free head cues relative to
                 // its heading, and for how long it was gathered (s)
                 double slowEvidence = 0.0;

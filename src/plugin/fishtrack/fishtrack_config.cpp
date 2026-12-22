@@ -126,6 +126,9 @@ namespace bias
         configMap.insert("headMotionWindow", track.headMotionWindow);
         configMap.insert("headMotionMinMove", track.headMotionMinMove);
         configMap.insert("headFlipTime", track.headFlipTime);
+        configMap.insert("headFlipStillTime", track.headFlipStillTime);
+        configMap.insert("headSlowMotion", track.headSlowMotion);
+        configMap.insert("headMinElongation", track.headMinElongation);
         configMap.insert("headFlipThreshold", track.headFlipThreshold);
         configMap.insert("minHeadVoteForLearning", track.minHeadVoteForLearning);
         configMap.insert("learnClearance", track.learnClearance);
@@ -305,6 +308,9 @@ namespace bias
         readDouble("headMotionWindow", track.headMotionWindow);
         readDouble("headMotionMinMove", track.headMotionMinMove);
         readDouble("headFlipTime", track.headFlipTime);
+        readDouble("headFlipStillTime", track.headFlipStillTime);
+        readDouble("headSlowMotion", track.headSlowMotion);
+        readDouble("headMinElongation", track.headMinElongation);
         readDouble("headFlipThreshold", track.headFlipThreshold);
         readDouble("minHeadVoteForLearning", track.minHeadVoteForLearning);
         readDouble("learnClearance", track.learnClearance);
