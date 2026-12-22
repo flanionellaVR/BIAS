@@ -219,11 +219,14 @@ namespace bias
                 // ... and the middle of its model laid on it (the centre of its blob where there is none)
                 double bx = result.haveOrigin ? fish.bodyX - result.originX : fish.bodyX;
                 double by = result.haveOrigin ? result.originY - fish.bodyY : fish.bodyY;
-                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10,\"predicted\": %11,\"body_x\": %12,\"body_y\": %13}")
+                // ... and its head end
+                double hx = result.haveOrigin ? fish.headX - result.originX : fish.headX;
+                double hy = result.haveOrigin ? result.originY - fish.headY : fish.headY;
+                fishJson << QString("{\"found\": %1,\"x\": %2,\"y\": %3,\"a\": %4,\"b\": %5,\"theta\": %6,\"area\": %7,\"likelihood\": %8,\"center_x\": %9,\"center_y\": %10,\"predicted\": %11,\"body_x\": %12,\"body_y\": %13,\"head_x\": %14,\"head_y\": %15}")
                         .arg(fish.found ? "true" : "false").arg(value(fx, 3)).arg(value(fy, 3)).arg(value(fish.a, 3))
                         .arg(value(fish.b, 3)).arg(value(ftheta, 5)).arg(value(fish.area, 0)).arg(fish.likelihood, 0, 'f', 4)
                         .arg(value(cx, 3)).arg(value(cy, 3)).arg(fish.predicted ? "true" : "false")
-                        .arg(value(bx, 3)).arg(value(by, 3));
+                        .arg(value(bx, 3)).arg(value(by, 3)).arg(value(hx, 3)).arg(value(hy, 3));
             }
             json += QString("\"n_found\": %1,").arg(nFound);
             json += QString("\"fish\": [%1],").arg(fishJson.join(","));
@@ -964,7 +967,7 @@ namespace bias
                 cv::Point centre(cvRound(ell.centerX * scale), cvRound(ell.centerY * scale));
                 cv::Size axes(std::max(1, cvRound(ell.a * scale)), std::max(1, cvRound(ell.b * scale)));
                 cv::ellipse(preview, centre, axes, ell.theta * 180.0 / CV_PI, 0, 360, color, 2, cv::LINE_AA);
-                // the tracked position: between the eyes (one fish) or the centre of its mass
+                // the point reported (positionPoint)
                 cv::Point head(cvRound(ell.x * scale), cvRound(ell.y * scale));
                 cv::drawMarker(preview, head, cv::Scalar(0, 255, 0), cv::MARKER_CROSS, 12, 2);
                 if (fishes.size() > 1) {
@@ -1438,6 +1441,8 @@ namespace bias
                 fish.centerY += cameraCrop_.y;
                 fish.bodyX += cameraCrop_.x;
                 fish.bodyY += cameraCrop_.y;
+                fish.headX += cameraCrop_.x;
+                fish.headY += cameraCrop_.y;
             }
             result.ellipse = result.fishes.empty() ? FishEllipse() : result.fishes[0];
             result.procMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

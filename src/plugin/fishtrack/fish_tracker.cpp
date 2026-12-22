@@ -344,9 +344,12 @@ namespace bias
             params.minHeadVoteForLearning = 0.5;
             params.learnNeedsHeadAtStart = true;
             // its faint rear comes and goes above the threshold: the place of the fish
-            // is taken from its bright features, and its head end is reported
+            // is taken from its bright features, and the middle of its model laid there
+            // is reported. The head end (headX, headY of the result) is 25 px ahead of
+            // it and swings with the heading: in the 19 recordings it was off the line
+            // between its neighbours by more than 3 px in 1,499 frames, the middle in 459.
             params.fitPosition = true;
-            params.positionPoint = FISH_POSITION_HEAD;
+            params.positionPoint = FISH_POSITION_BODY;
             // The axis of the blob wobbles by a few degrees from frame to frame, and the
             // head end is 25 px from the middle of the fish: the heading reported is
             // smoothed. 20 Hz while the fish holds its heading (10 Hz was no steadier),
@@ -2773,6 +2776,33 @@ namespace bias
                 result.y = result.bodyY - fitShift * s;
             }
         }
+        // Its head end: the front end of its outline mask, laid on the fish where its
+        // features are (fitPosition). Where the mask could not be laid on it in this
+        // frame, as far ahead of the centre as it last was; before there is a mask, the
+        // front end of the ellipse.
+        {
+            double front = f.haveHeadOffset ? f.headOffset : a;
+            // (a fish forgotten above, in this frame, has no mask any more)
+            if (useMask && !model.outline.empty() && (fitted || placedByPeak || !params_.fitPosition)) {
+                for (int u = MASK_WIDTH - 1; u >= 0; u--) {
+                    double most = 0.0;
+                    for (int v = 0; v < MASK_HEIGHT; v++) {
+                        most = std::max(most, (double)model.outline.at<float>(v, u));
+                    }
+                    if (most >= 0.5) {
+                        front = fitShift + (u - MASK_WIDTH / 2 + 1.0 + MASK_SHIFT_CELLS) * model.cellSize;
+                        if (!placedByPeak) {
+                            f.headOffset = front;
+                            f.haveHeadOffset = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            // from the centre of the fish, laid along the heading reported
+            result.headX = (result.bodyX - fitShift * c) + front * c;
+            result.headY = (result.bodyY - fitShift * s) + front * s;
+        }
         if (params_.positionPoint == FISH_POSITION_EYES) {
             // between its eyes. Where they are not seen, where they were within the fish
             // (along and across its axis) while they were seen.
@@ -2799,29 +2829,8 @@ namespace bias
             }
         }
         else if (params_.positionPoint == FISH_POSITION_HEAD) {
-            // Its head end: the front end of its outline mask, laid on the fish where
-            // its features are (fitPosition). Where the mask could not be laid on it in
-            // this frame, as far ahead of the centre as it last was; before there is a
-            // mask, the front end of the ellipse.
-            double front = f.haveHeadOffset ? f.headOffset : a;
-            if (useMask && (fitted || placedByPeak || !params_.fitPosition)) {
-                for (int u = MASK_WIDTH - 1; u >= 0; u--) {
-                    double most = 0.0;
-                    for (int v = 0; v < MASK_HEIGHT; v++) {
-                        most = std::max(most, (double)model.outline.at<float>(v, u));
-                    }
-                    if (most >= 0.5) {
-                        front = fitShift + (u - MASK_WIDTH / 2 + 1.0 + MASK_SHIFT_CELLS) * model.cellSize;
-                        if (!placedByPeak) {
-                            f.headOffset = front;
-                            f.haveHeadOffset = true;
-                        }
-                        break;
-                    }
-                }
-            }
-            result.x += front * c;
-            result.y += front * s;
+            result.x = result.headX;
+            result.y = result.headY;
         }
         else if (params_.positionPoint == FISH_POSITION_BODY) {
             // the middle of the model of the fish laid on it by its features (fitPosition):
@@ -3025,6 +3034,8 @@ namespace bias
                 guess.centerY += sy * ahead;
                 guess.bodyX += sx * ahead;
                 guess.bodyY += sy * ahead;
+                guess.headX += sx * ahead;
+                guess.headY += sy * ahead;
                 guess.found = false;
                 guess.predicted = true;
                 guess.eyesSeen = false;

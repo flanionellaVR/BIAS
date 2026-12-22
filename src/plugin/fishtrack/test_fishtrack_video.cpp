@@ -362,7 +362,7 @@ int main(int argc, char** argv)
     if (extra) {
         fprintf(extra, "frame");
         for (int i = 1; i <= std::max(1, params.numFish); i++) {
-            fprintf(extra, ",cx%d,cy%d,bx%d,by%d,fitted%d,fitq%d,shared%d,axis%d,tail%d,model%d,motion%d,mass%d,vote%d,slow%d,peak%d,predicted%d,px%d,py%d", i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i);
+            fprintf(extra, ",cx%d,cy%d,bx%d,by%d,fitted%d,fitq%d,shared%d,axis%d,tail%d,model%d,motion%d,mass%d,vote%d,slow%d,peak%d,predicted%d,px%d,py%d,hx%d,hy%d", i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i);
         }
         fprintf(extra, "\n");
     }
@@ -406,6 +406,8 @@ int main(int argc, char** argv)
             f.centerY += cropRect.y;
             f.bodyX += cropRect.x;
             f.bodyY += cropRect.y;
+            f.headX += cropRect.x;
+            f.headY += cropRect.y;
         }
         if (extra) {
             fprintf(extra, "%ld", n);
@@ -416,6 +418,9 @@ int main(int argc, char** argv)
                 // a fish which is not found but carried along its path
                 if (f.predicted) fprintf(extra, ",1,%.2f,%.2f", f.x, f.y);
                 else fprintf(extra, ",0,,");
+                // its head end
+                if (f.found || f.predicted) fprintf(extra, ",%.2f,%.2f", f.headX, f.headY);
+                else fprintf(extra, ",,");
             }
             fprintf(extra, "\n");
         }

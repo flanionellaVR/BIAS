@@ -369,8 +369,8 @@ namespace bias
         // The place of the fish along its axis is taken from its features, not from the
         // centre of its blob: the feature mask of its model is laid on the candidate
         // where the two agree best (see fitAlong). The masks are then learned in that
-        // frame, FISH_POSITION_HEAD is the front end of the outline mask laid there, and
-        // bodyX, bodyY of the result is its middle.
+        // frame, headX, headY of the result is the front end of the outline mask laid
+        // there, and bodyX, bodyY is its middle.
         bool fitPosition = false;
         // A fish which rests for longer than bgFadeTime fades into the background, which
         // also ends the tracking of something that is not a fish. Off: a fish keeps
@@ -402,8 +402,8 @@ namespace bias
         // The tracked fish, in pixels of the full image. With FISH_POSITION_EYES the
         // midpoint between its eyes; where the eyes are not seen, the place where they
         // are within the fish (as learned while they were seen). With
-        // FISH_POSITION_CENTER the centre of its mass, with FISH_POSITION_HEAD its head
-        // end, with FISH_POSITION_BODY bodyX, bodyY. A candidate: the centre of the ellipse.
+        // FISH_POSITION_CENTER the centre of its mass, with FISH_POSITION_HEAD headX,
+        // headY, with FISH_POSITION_BODY bodyX, bodyY. A candidate: the centre of the ellipse.
         double x = 0.0;
         double y = 0.0;
         double centerX = 0.0; // centre of the ellipse
@@ -417,6 +417,10 @@ namespace bias
         // (fitPosition); the centre of its mass where that was not done. fitted: it was.
         double bodyX = 0.0;
         double bodyY = 0.0;
+        // Its head end: the front end of the outline mask of its model laid there, along
+        // the heading reported; before there is a mask, the front end of the ellipse.
+        double headX = 0.0;
+        double headY = 0.0;
         bool fitted = false;
         double fitQuality = 0.0; // correlation of the features of the fish and of its model there
         // What told the head, for tests: the axis the votes are for (its end cueAxis,
