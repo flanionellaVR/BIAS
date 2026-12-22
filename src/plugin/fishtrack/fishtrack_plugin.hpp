@@ -163,6 +163,7 @@ namespace bias
             static const double MOTION_PLOT_SECONDS;
             bool haveFrame_;
             bool warnedNotReady_;
+            bool modelsLoadTried_; // fishModelFilePath: read (or not there) in this capture
             bool warnedFormat_ = false;
             bool firstLogEntry_;
             std::shared_ptr<BgVideoWriter> bgVideoWriter_; // background as it follows the scene

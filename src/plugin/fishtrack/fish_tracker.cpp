@@ -63,6 +63,9 @@ namespace bias
     // turn in one frame on the heading is taken as it is (rad): turned to the other end
     static const double HEADING_FILTER_RATE_HZ = 1.0;
     static const double HEADING_FILTER_MAX_TURN = 2.0;
+    // saveModels, loadModels
+    static const char* const MODEL_FILE_FORMAT = "bias-fishtrack-models";
+    static const int MODEL_FILE_VERSION = 1;
     // predictFor: the speed of a fish is the mean of its steps over about this long (s),
     // and it is only known while the fish is found without gaps longer than this (s)
     static const double PREDICT_SPEED_TIME = 0.03;
@@ -733,6 +736,7 @@ namespace bias
         lastTrackTime_ = 0.0;
         relearnCount_ = 0;
         stealCount_ = 0;
+        loadedModelsDropped_ = 0;
         staticSpots_.clear();
         lastLit_ = true;
     }
@@ -2843,6 +2847,27 @@ namespace bias
             frameCandidates_.push_back(e);
         }
 
+        // loadModels: a model from a file is tried for LOADED_MODEL_TRY_SECONDS. If its
+        // fish is then found with it in fewer than LOADED_MODEL_MIN_FOUND of the frames,
+        // it is not the model of this fish as it looks now (other fish in the tank,
+        // another light): it is dropped and the fish is learned as without a file,
+        // which finds it within a few frames.
+        for (FishTrack& f : fish_) {
+            if (!f.modelLoaded) continue;
+            if (!f.haveLoadedSince) {
+                f.haveLoadedSince = true;
+                f.loadedSince = timeStamp;
+                f.loadedFrames = f.loadedFound = 0;
+            }
+            else if (timeStamp - f.loadedSince >= LOADED_MODEL_TRY_SECONDS) {
+                f.modelLoaded = false;
+                if (f.loadedFound < LOADED_MODEL_MIN_FOUND * f.loadedFrames) {
+                    forgetFish(f);
+                    loadedModelsDropped_++;
+                }
+            }
+        }
+
         // 3. each fish chooses among the candidates it can be; where two chose the
         // same one, the choice is made for all of them together
         haveKnownArea_ = false;
@@ -2920,6 +2945,10 @@ namespace bias
         // (found stays false) but predicted.
         for (int i = 0; i < nFish; i++) {
             FishTrack& f = fish_[i];
+            if (f.modelLoaded) {
+                f.loadedFrames++;
+                if (results[i].found) f.loadedFound++;
+            }
             if (results[i].found) {
                 const FishEllipse& now = results[i];
                 if (f.haveLastResult && timeStamp > f.lastResultTime && timeStamp - f.lastResultTime < PREDICT_SPEED_MAX_GAP) {
@@ -2979,6 +3008,104 @@ namespace bias
     {
         static const cv::Mat none;
         return i >= 0 && i < (int)fish_.size() ? fish_[i].model.features : none;
+    }
+
+    bool FishTracker::saveModels(const std::string& path) const
+    {
+        bool any = false;
+        for (const FishTrack& f : fish_) {
+            any = any || f.model.outlineFrames >= MASK_BOOTSTRAP_FRAMES;
+        }
+        if (!any) {
+            return false;
+        }
+        try {
+            cv::FileStorage fs(path, cv::FileStorage::WRITE);
+            if (!fs.isOpened()) {
+                return false;
+            }
+            fs << "format" << MODEL_FILE_FORMAT << "version" << MODEL_FILE_VERSION;
+            fs << "fishType" << fishTypeToString(params_.fishType);
+            fs << "maskWidth" << MASK_WIDTH << "maskHeight" << MASK_HEIGHT;
+            fs << "fish" << "[";
+            for (const FishTrack& f : fish_) {
+                const FishModel& m = f.model;
+                fs << "{";
+                fs << "outlineFrames" << m.outlineFrames << "featureFrames" << m.featureFrames;
+                fs << "cellSize" << m.cellSize;
+                fs << "meanLogPeak" << m.meanLogPeak << "peakFrames" << m.peakFrames;
+                fs << "meanLogArea" << m.meanLogArea << "meanLogElongation" << m.meanLogElongation;
+                fs << "eyesAlongMean" << m.eyesAlongMean << "eyesAcrossMean" << m.eyesAcrossMean;
+                fs << "eyesSeenFrames" << m.eyesSeenFrames;
+                fs << "outline" << m.outline << "features" << m.features;
+                fs << "}";
+            }
+            fs << "]";
+            fs.release();
+        }
+        catch (const cv::Exception&) {
+            return false;
+        }
+        return true;
+    }
+
+    bool FishTracker::loadModels(const std::string& path)
+    {
+        const int nFish = std::max(1, params_.numFish);
+        std::vector<FishModel> models;
+        try {
+            cv::FileStorage fs(path, cv::FileStorage::READ);
+            if (!fs.isOpened()) {
+                return false;
+            }
+            std::string format, fishType;
+            int version = 0, width = 0, height = 0;
+            fs["format"] >> format;
+            fs["version"] >> version;
+            fs["fishType"] >> fishType;
+            fs["maskWidth"] >> width;
+            fs["maskHeight"] >> height;
+            if (format != MODEL_FILE_FORMAT || version != MODEL_FILE_VERSION || width != MASK_WIDTH || height != MASK_HEIGHT
+                    || fishType != fishTypeToString(params_.fishType)) {
+                return false;
+            }
+            cv::FileNode list = fs["fish"];
+            if (list.type() != cv::FileNode::SEQ || (int)list.size() != nFish) {
+                return false;
+            }
+            for (cv::FileNodeIterator it = list.begin(); it != list.end(); ++it) {
+                FishModel m;
+                (*it)["outlineFrames"] >> m.outlineFrames;
+                (*it)["featureFrames"] >> m.featureFrames;
+                (*it)["cellSize"] >> m.cellSize;
+                (*it)["meanLogPeak"] >> m.meanLogPeak;
+                (*it)["peakFrames"] >> m.peakFrames;
+                (*it)["meanLogArea"] >> m.meanLogArea;
+                (*it)["meanLogElongation"] >> m.meanLogElongation;
+                (*it)["eyesAlongMean"] >> m.eyesAlongMean;
+                (*it)["eyesAcrossMean"] >> m.eyesAcrossMean;
+                (*it)["eyesSeenFrames"] >> m.eyesSeenFrames;
+                (*it)["outline"] >> m.outline;
+                (*it)["features"] >> m.features;
+                const bool none = m.outlineFrames == 0 && m.outline.empty();
+                const bool outlineOk = m.outline.rows == MASK_HEIGHT && m.outline.cols == MASK_WIDTH && m.outline.type() == CV_32F;
+                const bool featuresOk = m.features.empty()
+                        || (m.features.rows == MASK_HEIGHT && m.features.cols == MASK_WIDTH && m.features.type() == CV_32F);
+                if (!none && (!outlineOk || !featuresOk || !(m.cellSize > 0.0) || m.outlineFrames < 0)) {
+                    return false;
+                }
+                models.push_back(none ? FishModel() : m);
+            }
+        }
+        catch (const cv::Exception&) {
+            return false;
+        }
+        fish_.assign(nFish, FishTrack());
+        for (int i = 0; i < nFish; i++) {
+            fish_[i].model = models[i];
+            fish_[i].modelLoaded = models[i].outlineFrames >= MASK_BOOTSTRAP_FRAMES;
+        }
+        return true;
     }
 
     int FishTracker::getFishModelFrames(int i) const

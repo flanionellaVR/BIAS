@@ -120,6 +120,7 @@ int main(int argc, char** argv)
     bool crop = false;
     long debugFrom = -1, debugTo = -1; // frames whose candidates are printed
     std::vector<long> dumpFrames;
+    std::string saveModelsPath, loadModelsPath; // the models of the fish: written at the end, read at the start
     int candidatesEvery = 0;           // every n-th frame all candidates are written to candidates.csv
     std::map<std::string, std::function<void(const std::string&)>> keys = {
         {"numFish", [&](const std::string& v) { params.numFish = std::stoi(v); }},
@@ -242,6 +243,8 @@ int main(int argc, char** argv)
                 at = comma + 1;
             }
         }},
+        {"saveModels", [&](const std::string& v) { saveModelsPath = v; }},
+        {"loadModels", [&](const std::string& v) { loadModelsPath = v; }},
         {"debugFrom", [&](const std::string& v) { debugFrom = std::stol(v); }},
         {"debugTo", [&](const std::string& v) { debugTo = std::stol(v); }},
         {"bg", [&](const std::string& v) { bgPath = v; }},
@@ -319,6 +322,10 @@ int main(int argc, char** argv)
     if (!tracker.isReady()) {
         fprintf(stderr, "tracker not ready (background %d x %d)\n", bg.cols, bg.rows);
         return 1;
+    }
+    if (!loadModelsPath.empty()) {
+        bool loaded = tracker.loadModels(loadModelsPath);
+        printf("models of the fish %s %s\n", loaded ? "read from" : "NOT read from", loadModelsPath.c_str());
     }
     FILE* csv = nullptr;
 #ifdef _MSC_VER
@@ -501,6 +508,13 @@ int main(int argc, char** argv)
         cv::imwrite(outDir + "/model_fish" + std::to_string(i + 1) + ".png", both);
         printf("model of fish %d: %d frames\n", i + 1, tracker.getFishModelFrames(i));
         if (i == 0) printf("a fish which lay still gave way to something that moved: %d times\n", tracker.getStealCount());
+    }
+    if (!saveModelsPath.empty()) {
+        bool saved = tracker.saveModels(saveModelsPath);
+        printf("models of the fish %s %s\n", saved ? "written to" : "NOT written to", saveModelsPath.c_str());
+    }
+    if (!loadModelsPath.empty()) {
+        printf("models read which were dropped as not those of the fish: %d\n", tracker.getLoadedModelsDropped());
     }
     if (frames.empty()) {
         fprintf(stderr, "no frames read\n");

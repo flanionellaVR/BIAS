@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -241,6 +242,7 @@ namespace bias
         lastBgFrame_ = 0;
         haveFrame_ = false;
         warnedNotReady_ = false;
+        modelsLoadTried_ = false;
         firstLogEntry_ = true;
         lastFramePreviewed_ = -1;
         nextBgVideoTime_ = 0.0;
@@ -267,6 +269,7 @@ namespace bias
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
+        modelsLoadTried_ = false;
         bgFrames_.clear();
         bgSkip_ = std::max(1, config_.nFramesSkipBgEst);
         lastBgFrame_ = 0;
@@ -306,6 +309,21 @@ namespace bias
     void FishTrackPlugin::stop()
     {
         closeTrackFile();
+        if (!config_.computeBgMode && !config_.fishModelFilePath.isEmpty() && modelsLoadTried_) {
+            // the models of the fish as they are at the end of this capture, for the
+            // next one; into a second file first, so that the old one stays whole if
+            // writing fails
+            QFileInfo info(config_.fishModelFilePath);
+            QString partPath = info.absolutePath() + "/" + info.completeBaseName() + "_writing." + info.suffix();
+            bool saved = tracker_.saveModels(partPath.toStdString());
+            if (saved) {
+                QFile::remove(config_.fishModelFilePath);
+                saved = QFile::rename(partPath, config_.fishModelFilePath);
+            }
+            printf("FishTrack: models of the fish %s %s\n", saved ? "written to" : "not written (no fish learned, or the file can not be written) to",
+                    config_.fishModelFilePath.toStdString().c_str());
+            fflush(stdout);
+        }
         if (bgVideoWriter_) {
             // the background at the end of the capture; waits until the file is written
             bgVideoWriter_->push(tracker_.getBackground().clone());
@@ -1385,6 +1403,17 @@ namespace bias
                 fprintf(stderr, "FishTrack: frame is %d x %d (type %d), background image is %d x %d (8 bit mono), frames are not tracked\n",
                         frame.image.cols, frame.image.rows, frame.image.type(),
                         tracker_.getImageSize().width, tracker_.getImageSize().height);
+            }
+        }
+        if (canTrack && !modelsLoadTried_) {
+            // The models of the fish of the last capture: read with the first frame,
+            // when the tracker has the background of this capture (the camera's crop).
+            modelsLoadTried_ = true;
+            if (!config_.fishModelFilePath.isEmpty() && QFileInfo::exists(config_.fishModelFilePath)) {
+                bool loaded = tracker_.loadModels(config_.fishModelFilePath.toStdString());
+                printf("FishTrack: models of the fish %s %s\n", loaded ? "read from" : "NOT read (not for this kind and number of fish) from",
+                        config_.fishModelFilePath.toStdString().c_str());
+                fflush(stdout);
             }
         }
         if (canTrack) {

@@ -526,6 +526,8 @@ namespace bias
             cv::Matx23d cropLikeFishMaskTransform(const FishEllipse& fish, cv::Size outSize, int index = 0) const;
             // how often the fish was forgotten and learned again (relearnAfter, mustMoveWithin)
             int getRelearnCount() const { return relearnCount_; }
+            static constexpr double LOADED_MODEL_TRY_SECONDS = 1.0;
+            static constexpr double LOADED_MODEL_MIN_FOUND = 0.9;
             // how often a fish which lay still gave way to something that moved (stealAfterStill)
             int getStealCount() const { return stealCount_; }
 
@@ -544,6 +546,20 @@ namespace bias
             const cv::Mat& getFishOutline(int i) const;
             const cv::Mat& getFishFeatures(int i) const;
             int getFishModelFrames(int i) const;
+            // The models of the fish (their outline and feature masks, their size and
+            // where their eyes are) in a file (.json or .yml), so that a capture can
+            // start with the fish and their head ends known. saveModels: false if no
+            // fish has a model yet (nothing is written) or the file cannot be written.
+            // loadModels (after setBackground): false if the file cannot be read or is
+            // not for this kind and number of fish; nothing is changed then. The fish
+            // start as not found, each with its model, and go on learning. A model with
+            // which its fish is found in fewer than LOADED_MODEL_MIN_FOUND of the frames of
+            // the first LOADED_MODEL_TRY_SECONDS of tracking is dropped, and the fish is
+            // learned as without a file (other fish in the tank, or another light).
+            bool saveModels(const std::string& path) const;
+            bool loadModels(const std::string& path);
+            // how many of the models loaded were dropped as not those of the fish
+            int getLoadedModelsDropped() const { return loadedModelsDropped_; }
             int getNumModels() const { return (int)fish_.size(); }
             const FishModel& getModel(int i) const;
 
@@ -662,6 +678,12 @@ namespace bias
                 // how far ahead of the centre of its blob its head end last was (pixels)
                 bool haveHeadOffset = false;
                 double headOffset = 0.0;
+                // loadModels: the model is from a file and the fish was not found with it
+                // yet; since when it is tried (the first frame tracked after loading)
+                bool modelLoaded = false;
+                bool haveLoadedSince = false;
+                double loadedSince = 0.0;
+                int loadedFrames = 0, loadedFound = 0; // frames tracked and found since then
                 // headingFilterHz: the smoothed heading, how fast it turns (rad/s), and when
                 bool haveSmoothTheta = false;
                 double smoothTheta = 0.0, smoothThetaRate = 0.0, smoothThetaTime = 0.0;
@@ -754,6 +776,7 @@ namespace bias
             void resolveConflicts(std::vector<Pick>& picks, const std::vector<Candidate>& all) const;
             void giveWayToMovers(std::vector<Pick>& picks, const std::vector<Candidate>& all, double timeStamp);
             int stealCount_ = 0;
+            int loadedModelsDropped_ = 0;
             // the single votes of headVote, each for the end `axis` of the fish (positive)
             // or the other end; mass is where the mass lies along the axis (semi-axes)
             struct HeadCues { double axis = 0.0, tail = 0.0, model = 0.0, motion = 0.0, mass = 0.0; };

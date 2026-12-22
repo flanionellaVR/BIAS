@@ -10,6 +10,7 @@ namespace bias
         nFramesSkipBgEst = 100;
         maxTrackQueueLength = 10000;
         trackFilePath = QString("");
+        fishModelFilePath = QString("");
         showForeground = false;
         previewMaxSize = 1024;
         cropCamera = true;
@@ -164,6 +165,7 @@ namespace bias
         configMap.insert("minLikelihood", track.minLikelihood);
         configMap.insert("maxTrackQueueLength", maxTrackQueueLength);
         configMap.insert("trackFilePath", trackFilePath);
+        configMap.insert("fishModelFilePath", fishModelFilePath);
         configMap.insert("showForeground", showForeground);
         configMap.insert("previewMaxSize", previewMaxSize);
         configMap.insert("cropCamera", cropCamera);
@@ -348,6 +350,7 @@ namespace bias
         readDouble("minLikelihood", track.minLikelihood);
         readInt("maxTrackQueueLength", maxTrackQueueLength, 1);
         readString("trackFilePath", trackFilePath);
+        readString("fishModelFilePath", fishModelFilePath);
         readBool("showForeground", showForeground);
         readInt("previewMaxSize", previewMaxSize, 64);
         readBool("cropCamera", cropCamera);

@@ -22,6 +22,10 @@ namespace bias
             FishTrackParams track;   // algorithm and its parameters
             int maxTrackQueueLength; // tracked frames kept for pop-front-track and the other commands
             QString trackFilePath;   // file for the track; empty: next to the video, if logging is on
+            // File with the models of the fish (.json): read at the start of a capture, if
+            // it is there and for this kind and number of fish, and written at the end of
+            // every capture in which a fish was learned. Empty: neither.
+            QString fishModelFilePath;
             bool showForeground;     // mark the foreground pixels in the plugin preview
             int previewMaxSize;      // longer side of the plugin preview image in pixels
             // While tracking, the camera sends only the part of the image around the ROI

@@ -709,6 +709,51 @@ int main(int argc, char** argv)
         if (!ok) failures++;
     }
 
+    // The model of the fish is written to a file and read by another tracker, which
+    // then knows the fish and its head end from its first frame. A file for another
+    // number of fish is not read.
+    {
+        FishTrackParams params;
+        FishTracker tracker;
+        tracker.setBackground(bg, params);
+        const double fps = 75.8;
+        const double radius = 300.0;
+        auto frameAt = [&](int f, double& theta) {
+            double angle = f * 4.0 / radius;
+            theta = angle + PI / 2.0;
+            cv::Mat frame = bg.clone();
+            drawFish(frame, cx + radius * std::cos(angle), cy + radius * std::sin(angle), theta, halfLength, cv::Scalar(0));
+            return frame;
+        };
+        double theta = 0.0;
+        for (int f = 0; f < 60; f++) {
+            cv::Mat frame = frameAt(f, theta);
+            trackDump(tracker, frame, f / fps);
+        }
+        const std::string path = "test_fish_tracker_models.json";
+        bool saved = tracker.saveModels(path);
+        FishTracker second;
+        second.setBackground(bg, params);
+        bool loaded = second.loadModels(path);
+        bool sameFrames = second.getFishModelFrames(0) == tracker.getFishModelFrames(0);
+        cv::Mat frame = frameAt(60, theta);
+        FishEllipse ell = trackDump(second, frame, 60 / fps);
+        bool known = ell.found && ell.likelihoodMask > 0.5 && angleDiff(ell.theta, theta) < 0.1;
+        FishTrackParams two = params;
+        two.numFish = 2;
+        FishTracker third;
+        third.setBackground(bg, two);
+        bool notForTwo = !third.loadModels(path);
+        FishTracker fourth;
+        fourth.setBackground(bg, params);
+        bool noFile = !fourth.loadModels("no_such_file.json") && !fourth.saveModels(path + ".none.json");
+        remove(path.c_str());
+        bool ok = saved && loaded && sameFrames && known && notForTwo && noFile;
+        printf("model of the fish written to a file and read: %s (written %d, read %d, %d frames, found with it at once %d (mask likelihood %.2f), not read for 2 fish %d, no file %d)\n",
+                ok ? "ok" : "FAILED", saved, loaded, second.getFishModelFrames(0), known, ell.likelihoodMask, notForTwo, noFile);
+        if (!ok) failures++;
+    }
+
     printf("\n%s\n", failures == 0 ? "all checks passed" : "CHECKS FAILED");
     return failures == 0 ? 0 : 1;
 }
