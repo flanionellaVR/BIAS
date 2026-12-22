@@ -23,13 +23,16 @@ The full description of the method is in [doc/fishtrack_methods.md](fishtrack_me
 3. Set **Mode** to "Track Fish". Press **Load** to read the background image (Load reads the file again even if the name did not change).
    - Choose the **Kind of fish** and the **Number of fish**, see [Kind of fish](#kind-of-fish).
 4. Set the ROI (region of interest). Only the inside of the ROI is searched.
-   - Choose **ROI** "Circle" or "Rectangle".
+   - Choose **ROI** "Circle", "Rectangle" or "Four corners".
    - Press **Auto-fit** to guess the ROI from the background image (the lit tank inside its walls). Check the result.
    - Or drag on the background preview on the right of the dialog: drag an edge, a corner or the inside of the ROI to change it; drag outside of it to draw a new one. A circle stays a circle, any other ROI becomes a rectangle.
    - Or type the values into the **Circle** or **Rectangle** fields.
+   - "Four corners" is for a tank which is not straight in the image (a square tank seen at a slight angle, so that its sides are not along the rows and columns of the image). Press **Set corners** and click the 4 corners of the tank floor, where the walls meet the bottom; a 1:1 zoom follows the mouse, a right click removes the nearest corner. The ROI is the area between the 4 points, and the origin is their mean (step 6 is then done).
+   - **ROI inset** moves the border of any ROI inwards by that many pixels. Use it to keep the bright line where a wall meets the bottom outside of the ROI. The yellow outline shows the border as moved.
 5. Camera crop. With "While tracking, the camera sends only the ROI" checked (default), the camera is cropped to the ROI at the start of each capture. The orange rectangle on the background preview shows what the camera will send. See [Camera crop](#camera-crop).
 6. Origin (optional). Press **Set origin points** and click on the background preview.
    - Rectangle ROI: click 4 points (for example the corners of the tank). The origin is their mean.
+   - Four corners ROI: the 4 corners are the origin points; the origin is their mean.
    - Circle ROI: click 3 points on the circumference. The origin is the centre of the circle through them.
    - A left click adds a point. A right click removes the nearest point.
    - While the button is pressed, a 1:1 zoom of the pixels around the mouse (one camera pixel per screen pixel) is shown next to the mouse, with a crosshair and the pixel coordinates.
@@ -63,11 +66,12 @@ Most settings are only enabled in "Track Fish" mode. "Background frame interval"
 | Fill holes (pixels) | `fillHoles` | Gaps up to about twice this size in the outline of a candidate are closed and its holes filled. 0: off. |
 | Wave tolerance (pixels) | `shiftTolerance` | A pixel only counts if it is darker (or brighter) than all background pixels within this distance. Waves that move the image of the background by up to this much are ignored. 0: off. |
 | Unlit frame below (fraction of background) | `minLitFraction` | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. Also used in "Compute Background Image" mode. |
-| ROI, Auto-fit | `roiType` | None, Circle or Rectangle. Auto-fit guesses it from the background image. |
+| ROI, Auto-fit | `roiType` | None, Circle, Rectangle or Four corners (the area between the 4 origin points). Auto-fit guesses a circle or rectangle from the background image. |
 | Circle: Center X, Center Y, Radius | `roiCenterX`, `roiCenterY`, `roiRadius` | Circle ROI. |
 | Rectangle: Left, Top, Width, Height | `roiLeft`, `roiTop`, `roiWidth`, `roiHeight` | Rectangle ROI. |
+| ROI inset (pixels) | `roiInset` | The border of the ROI is moved inwards by this many pixels. 0: off. |
 | While tracking, the camera sends only the ROI | `cropCamera` | Crop the camera to the ROI during a capture. |
-| Origin: Set origin points | `originPoints` | Points that define the origin, see the workflow. The label next to the button shows how many points are set and where the origin is. |
+| Origin: Set origin points (Set corners) | `originPoints` | Points that define the origin, see the workflow; with the Four corners ROI they are also the corners of the ROI, and the button is called "Set corners". The label next to the button shows how many points are set and where the origin is. |
 | Kind of fish | `fishType` | "Larva", "Adult Danionella" or "Custom (nothing preset)". Presets the keys listed in [Kind of fish](#kind-of-fish), most of which have no field in the dialog. |
 | Number of fish | `numFish` | Number of fish in the tank, see [Several fish](#several-fish). Tested with 1 and 2. |
 | Position reported | `positionPoint` | Which point of the fish `x`, `y` is: between the eyes, the centre of the blob, the head end of the fish or the middle of the fish. |
@@ -124,11 +128,12 @@ Pixels are pixels of the background image (see [Coordinates](#coordinates)). Are
 | `fillHoles` | `6` | px | Gaps up to about twice this size in the outline of a candidate are closed and its holes filled. 0: off. Minimum 0. |
 | `shiftTolerance` | `8` | px | Wave tolerance. Minimum 0. |
 | `minLitFraction` | `0` | fraction | Pulsed light: a frame darker than this fraction of the background (inside the ROI) is unlit; it is not tracked and not counted. See [Pulsed light](#pulsed-light). 0: off. |
-| `roiType` | `"none"` | - | `none`, `circle` or `rectangle`. |
+| `roiType` | `"none"` | - | `none`, `circle`, `rectangle` or `corners` (the area between the `originPoints`; with fewer than 3 points the whole image is searched). |
 | `roiCenterX`, `roiCenterY`, `roiRadius` | `0` | px | Circle ROI. A circle with radius 0 becomes the largest circle that fits into the background image. |
 | `roiLeft`, `roiTop`, `roiWidth`, `roiHeight` | `0` | px | Rectangle ROI. A rectangle with width or height 0 becomes the whole background image. |
+| `roiInset` | `0` | px | The border of the ROI (of any type) is moved inwards by this many pixels. Minimum 0. |
 | `cropCamera` | `true` | - | Crop the camera to the ROI during a capture. |
-| `originPoints` | `[]` | px | List of `[x, y]` points clicked on the background image. 4 for a rectangle ROI, 3 for a circle ROI. |
+| `originPoints` | `[]` | px | List of `[x, y]` points clicked on the background image. 4 for a rectangle ROI, 3 for a circle ROI. With `roiType` `corners`: the 4 corners of the ROI, in any order. |
 | `fishType` | `"larva"` | - | `larva`, `adult` or `custom`: the kind of fish. Presets the keys listed in [Kind of fish](#kind-of-fish). |
 | `numFish` | `1` | fish | Number of fish in the tank. With more than 1 the fish are found as described in [Several fish](#several-fish). Minimum 1. |
 | `positionPoint` | `"eyes"` | - | `eyes`, `center`, `head` or `body`: which point of the fish `x`, `y` is. Preset by `fishType`, see [Kind of fish](#kind-of-fish). |
@@ -299,11 +304,11 @@ What the `adult` preset does, and why:
 - **Finding a faint fish.** A blob is grown into the fainter pixels around it (`growThreshold`); the strongest part of a blob (the ring) counts for how much it is like a fish (`likelihoodFromPeak`, `minPeak`), its contrast as a whole does not.
 - **Resting fish.** A fish keeps its background while it is found and for a minute after it was lost (`bgKeepLost`), and that background follows the light.
 
-Settings used for 2 adult Danionella in a lit tank seen from above (camera 1920 x 1200, 150 frames per second with an external trigger): `fishType` `adult`, `numFish` 2, `fishVsBgMode` `fish_brighter_than_bg`, `algorithm` `full_res`, `relativeThreshold` 0.15, `backgroundThreshold` 10, `minArea` 30, `maxArea` 3000, `maxCandidates` 16, `mergeCells` 4, `shiftTolerance` 2, `fillHoles` 3, `bgFadeTime` 10, `maxSpeed` 2000, `reachSlack` 20, `minLitFraction` 0.5, a rectangle ROI along the water's edge (left 617, top 144, 960 x 960 px) and the camera crop on.
+Settings used for 2 adult Danionella in a lit tank seen from above (camera 1920 x 1200, 150 frames per second with an external trigger): `fishType` `adult`, `numFish` 2, `fishVsBgMode` `fish_brighter_than_bg`, `algorithm` `full_res`, `relativeThreshold` 0.15, `backgroundThreshold` 10, `minArea` 30, `maxArea` 3000, `maxCandidates` 16, `mergeCells` 4, `shiftTolerance` 2, `fillHoles` 3, `bgFadeTime` 10, `maxSpeed` 2000, `reachSlack` 20, `minLitFraction` 0.5, the ROI between the four corners of the tank floor (`roiType` `corners`, `originPoints` (627, 128), (1576, 156), (1569, 1107), (606, 1100), `roiInset` 4) and the camera crop on.
 
 - **Largest move per frame.** These fish moved at most 29 px from one frame to the next (99.99% of the moves up to 24 px). `maxSpeed` 2000 px/s and `reachSlack` 20 px allow 33 px per frame at 150 fps, more for a fish not found for a few frames. A looser limit (80 px per frame) let a fish jump to something else near the wall.
 - **Light that drifts.** The light of this tank changed by 6 to 30 gray levels within 5 minutes, unevenly over the tank. With a fixed background (`bgFadeTime` 0) a background more than a few minutes old then shows bright "fish" where the light got brighter. Compute the background just before tracking and let it follow the scene (`bgFadeTime` 10); the fish themselves keep their background while they are followed.
-- **The ROI.** The fish swim right along the walls. A ROI which ends 10 px inside the water's edge loses them there.
+- **The ROI.** The fish swim right along the walls: a ROI which ends 10 px inside the water's edge loses them there. The floor of this tank is not straight in the image (its top side falls by 28 px over its width, 1.7 degrees, and it is 950 px wide at the top and 963 px at the bottom), so no rectangle follows its walls: the rectangle used at first (left 617, top 144, 960 x 960 px) had the bright line where the top wall meets the bottom up to 12 px inside it on the right, and left out up to 16 px of floor on the left. While that line was steady it was part of the background. On a later day its brightness changed from frame to frame, and the tracker followed pieces of the line instead of the fish. The ROI between the four corners of the floor with an inset of 4 px keeps all four lines outside. Replayed on the 19 recordings of the day before, when the line was steady, the four-corner ROI missed both fish in 91 frames (the rectangle: 38 of 180,004), all of the difference in two recordings; in four recordings of the night the counts were the same. With the rectangle, live tracking on the day the line flickered found each fish in only 28 to 56% of the frames.
 
 ## Pulsed light
 
@@ -320,7 +325,7 @@ The better fix is to trigger the camera from the signal that pulses the light, s
 
 With `cropCamera` on, a ROI set and a background image loaded, the camera window crops the camera at the start of each capture:
 
-- The crop is the bounding box of the ROI plus a margin of `shiftTolerance` + 2 x `downsampleFactor` pixels on each side, inside the background image.
+- The crop is the bounding box of the ROI (for the Four corners ROI the box around its corners) plus a margin of `shiftTolerance` + 2 x `downsampleFactor` pixels on each side, inside the background image.
 - The camera rounds the offsets down and the sizes up to its step sizes.
 - If the camera ran at its highest frame rate, it is set to the higher maximum of the smaller image while cropped.
 - Recorded videos are cropped as well.

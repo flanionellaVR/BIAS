@@ -53,7 +53,7 @@ kept: when more arrived, every second frame was dropped and the spacing doubled.
 The background was the per-pixel median of the kept frames. A fish that moves
 during this time does not appear in the median.
 
-The ROI was a circle or a rectangle (`roiType`, default none). An "Auto-fit"
+The ROI was a circle, a rectangle or the area between four points (`roiType`, default none), with its border moved inwards by `roiInset` pixels (default 0). An "Auto-fit"
 button guessed a rectangle from the background. It took the lit area from the
 median brightness of rows and columns, then the strongest straight edge in the
 outer 15 % on each side as the tank wall, and placed the ROI 2 pixels inside.
