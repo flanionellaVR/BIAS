@@ -24,6 +24,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
@@ -32,6 +34,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <cmath>
@@ -267,13 +270,7 @@ namespace bias
         stats_ = FishTrackStats();
         recent_.clear();
         std::fill(msHistogram_.begin(), msHistogram_.end(), 0);
-        std::fill(areaHistogram_.begin(), areaHistogram_.end(), 0);
-        maxArea_ = 0.0;
-        std::fill(speedHistogram_.begin(), speedHistogram_.end(), 0);
-        maxSpeed_ = 0.0;
-        speed_ = -1.0;
-        havePrevFish_ = false;
-        motion_.clear();
+        fishStats_.assign((size_t)std::max(1, config_.track.numFish), FishStats());
         result_ = FishTrackResult();
         haveFrame_ = false;
         warnedNotReady_ = false;
@@ -817,63 +814,150 @@ namespace bias
         }
     }
 
-    class FishPanel : public QWidget
+    namespace
+    {
+        // the colour fish i has in the video: the first red, then orange, magenta, cyan
+        QColor fishColour(size_t i)
+        {
+            static const QColor colours[] = {QColor(255, 0, 0), QColor(255, 128, 0), QColor(255, 0, 255), QColor(0, 255, 255)};
+            return colours[i % 4];
+        }
+
+        // The plots of one fish: its mask and the live fish, a plot of its speed, and
+        // next to them a rose of its directions. With several fish, a title in the
+        // colour the fish has in the video.
+        class FishBlock : public QWidget
+        {
+            public:
+                FishBlock(QWidget *parent) : QWidget(parent)
+                {
+                    const QSize insetSize(FishTracker::MASK_WIDTH * 2, FishTracker::MASK_HEIGHT * 2);
+                    QGridLayout *grid = new QGridLayout(this);
+                    grid->setContentsMargins(0, 0, 0, 0);
+                    titlePtr_ = new QLabel(this);
+                    titlePtr_->hide();
+                    maskLabelPtr_ = makeHeadingLabel("fish mask", this);
+                    fishLabelPtr_ = makeHeadingLabel("live fish", this);
+                    maskPtr_ = new InsetView(insetSize, this);
+                    fishPtr_ = new InsetView(insetSize, this);
+                    speedPtr_ = new SpeedPlot(insetSize, this);
+                    rosePtr_ = new DirectionRose(this);
+                    grid->addWidget(titlePtr_, 0, 0, 1, 2);
+                    grid->addWidget(maskLabelPtr_, 1, 0);
+                    grid->addWidget(maskPtr_, 2, 0);
+                    grid->addWidget(fishLabelPtr_, 3, 0);
+                    grid->addWidget(fishPtr_, 4, 0);
+                    grid->addWidget(makeHeadingLabel("speed, last 5 min", this), 5, 0);
+                    grid->addWidget(speedPtr_, 6, 0);
+                    grid->addWidget(makeHeadingLabel("direction, last 5 min", this), 1, 1);
+                    grid->addWidget(rosePtr_, 2, 1, 5, 1);
+                }
+
+                // an empty title is not shown (one fish)
+                void setTitle(const QString& text, const QColor& colour)
+                {
+                    if (text != titlePtr_->text()) {
+                        titlePtr_->setText(text);
+                        titlePtr_->setStyleSheet(QString("color: %1; font-weight: bold;").arg(colour.name()));
+                    }
+                    titlePtr_->setVisible(!text.isEmpty());
+                }
+
+                void setData(const FishPanelFish& fish, double plotSeconds)
+                {
+                    maskLabelPtr_->setText(fish.maskLabel);
+                    fishLabelPtr_->setText(fish.fishLabel);
+                    maskPtr_->setImage(fish.mask);
+                    fishPtr_->setImage(fish.fish);
+                    speedPtr_->setData(fish.motion, plotSeconds);
+                    rosePtr_->setData(fish.motion);
+                }
+
+            private:
+                QLabel *titlePtr_, *maskLabelPtr_, *fishLabelPtr_;
+                InsetView *maskPtr_, *fishPtr_;
+                SpeedPlot *speedPtr_;
+                DirectionRose *rosePtr_;
+        };
+    }
+
+    // A block of plots for each fish, one below the other, and the lines of text below
+    // them. As wide as its content; where the window is lower than the content, it scrolls.
+    class FishPanel : public QScrollArea
     {
         public:
-            FishPanel() : QWidget(nullptr)
+            FishPanel() : QScrollArea(nullptr)
             {
-                const int cols = FishTracker::MASK_WIDTH, rows = FishTracker::MASK_HEIGHT;
-                const QSize insetSize(cols * 2, rows * 2);
-                setAutoFillBackground(true);
-                QPalette palette = this->palette();
+                contentPtr_ = new QWidget;
+                contentPtr_->setAutoFillBackground(true);
+                QPalette palette = contentPtr_->palette();
                 palette.setColor(QPalette::Window, PANEL_BG);
+                contentPtr_->setPalette(palette);
                 setPalette(palette);
+                setAutoFillBackground(true);
 
-                plotsPtr_ = new QWidget(this);
-                QGridLayout *grid = new QGridLayout(plotsPtr_);
-                grid->setContentsMargins(0, 0, 0, 0);
-                maskLabelPtr_ = makeHeadingLabel("fish mask", plotsPtr_);
-                fishLabelPtr_ = makeHeadingLabel("live fish", plotsPtr_);
-                maskPtr_ = new InsetView(insetSize, plotsPtr_);
-                fishPtr_ = new InsetView(insetSize, plotsPtr_);
-                speedPtr_ = new SpeedPlot(insetSize, plotsPtr_);
-                rosePtr_ = new DirectionRose(plotsPtr_);
-                grid->addWidget(maskLabelPtr_, 0, 0);
-                grid->addWidget(maskPtr_, 1, 0);
-                grid->addWidget(fishLabelPtr_, 2, 0);
-                grid->addWidget(fishPtr_, 3, 0);
-                grid->addWidget(makeHeadingLabel("speed, last 5 min", plotsPtr_), 4, 0);
-                grid->addWidget(speedPtr_, 5, 0);
-                grid->addWidget(makeHeadingLabel("direction, last 5 min", plotsPtr_), 0, 1);
-                grid->addWidget(rosePtr_, 1, 1, 5, 1);
+                plotsPtr_ = new QWidget(contentPtr_);
+                blocksLayoutPtr_ = new QVBoxLayout(plotsPtr_);
+                blocksLayoutPtr_->setContentsMargins(0, 0, 0, 0);
+                blocksLayoutPtr_->setSpacing(12);
 
-                textPtr_ = new QLabel(this);
+                textPtr_ = new QLabel(contentPtr_);
                 textPtr_->setTextFormat(Qt::RichText);
                 textPtr_->setStyleSheet("color: #e6e6e6;");
                 textPtr_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
 
-                QVBoxLayout *layout = new QVBoxLayout(this);
+                QVBoxLayout *layout = new QVBoxLayout(contentPtr_);
                 layout->setContentsMargins(8, 8, 8, 8);
                 layout->addWidget(plotsPtr_);
                 layout->addWidget(textPtr_);
                 layout->addStretch(1);
+
+                setWidget(contentPtr_);
+                setWidgetResizable(true);
+                setFrameShape(QFrame::NoFrame);
+                setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
                 setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+                setData(FishPanelData());
+            }
+
+            // as wide as the content and a scroll bar, so that nothing is cut off when it scrolls
+            QSize sizeHint() const override
+            {
+                const QSize content = contentPtr_->sizeHint();
+                return QSize(content.width() + verticalScrollBar()->sizeHint().width(), content.height());
+            }
+
+            QSize minimumSizeHint() const override
+            {
+                return QSize(sizeHint().width(), 150);
             }
 
             void setData(const FishPanelData& data)
             {
                 plotsPtr_->setVisible(data.plots);
                 if (data.plots) {
-                    maskLabelPtr_->setText(data.maskLabel);
-                    fishLabelPtr_->setText(data.fishLabel);
-                    maskPtr_->setImage(data.mask);
-                    fishPtr_->setImage(data.fish);
-                    speedPtr_->setData(data.motion, data.plotSeconds);
-                    rosePtr_->setData(data.motion);
+                    while (blocks_.size() < data.fishes.size()) {
+                        FishBlock *block = new FishBlock(plotsPtr_);
+                        blocksLayoutPtr_->addWidget(block);
+                        blocks_.push_back(block);
+                    }
+                    for (size_t i = 0; i < blocks_.size(); i++) {
+                        blocks_[i]->setVisible(i < data.fishes.size());
+                        if (i < data.fishes.size()) {
+                            blocks_[i]->setTitle(data.fishes.size() > 1 ? QString("FISH %1").arg(i + 1) : QString(), fishColour(i));
+                            blocks_[i]->setData(data.fishes[i], data.plotSeconds);
+                        }
+                    }
                 }
                 if (data.lines != lines_) {
                     lines_ = data.lines;
                     textPtr_->setText(linesToHtml(lines_));
+                }
+                // the layout the panel is in gives it the width of its content
+                const QSize hint = contentPtr_->sizeHint();
+                if (hint != lastHint_) {
+                    lastHint_ = hint;
+                    updateGeometry();
                 }
             }
 
@@ -907,12 +991,12 @@ namespace bias
                 return html + "</table>";
             }
 
-            QWidget *plotsPtr_;
-            QLabel *maskLabelPtr_, *fishLabelPtr_, *textPtr_;
-            InsetView *maskPtr_, *fishPtr_;
-            SpeedPlot *speedPtr_;
-            DirectionRose *rosePtr_;
+            QWidget *contentPtr_, *plotsPtr_;
+            QVBoxLayout *blocksLayoutPtr_;
+            std::vector<FishBlock*> blocks_;
+            QLabel *textPtr_;
             QStringList lines_;
+            QSize lastHint_;
     };
 
     // Image for the "Plugin Preview" tab. The frame is reduced before anything is
@@ -1012,57 +1096,105 @@ namespace bias
             auto areaText = [](double area) { return area >= 0.0 ? QString("%1 px").arg(area, 0, 'f', 0) : QString("-"); };
             auto msText = [](double bin) { return bin >= 0.0 ? QString("%1 ms").arg(bin / 100.0, 0, 'f', 2) : QString("-"); };
             lines << QString("FISH");
-            if (showingStill_) {
-                lines << QString("position\tstill image, not tracked");
-            }
-            else if (ell.found) {
-                if (result_.haveOrigin) {
-                    // from the origin, y up (as in the track file)
-                    lines << QString("position\t(%1, %2) from origin").arg(ell.x - result_.originX, 0, 'f', 0)
-                            .arg(result_.originY - ell.y, 0, 'f', 0);
-                    double degrees = std::fmod(-ell.theta * 180.0 / CV_PI + 360.0, 360.0);
-                    lines << QString("orientation\t%1 deg, counterclockwise").arg(degrees, 0, 'f', 0);
+            auto speedText = [](double v) { return v >= 0.0 ? QString("%1 px/s").arg(v, 0, 'f', 0) : QString("-"); };
+            if (fishStats_.size() > 1) {
+                // several fish: the same rows, with a column for each fish
+                const size_t nFish = fishStats_.size();
+                const unsigned long countedFrames = stats_.framesReceived - stats_.framesUnlit;
+                auto fishAt = [&](size_t i) { return i < result_.fishes.size() ? result_.fishes[i] : FishEllipse(); };
+                auto row = [&](const QString& label, const std::function<QString(size_t)>& value) {
+                    QString line = label;
+                    for (size_t i = 0; i < nFish; i++) {
+                        line += QString("\t") + value(i);
+                    }
+                    lines << line;
+                };
+                row("fish", [&](size_t i) { return QString::number(i + 1); });
+                row(result_.haveOrigin ? "position from origin" : "position", [&](size_t i) {
+                    const FishEllipse fish = fishAt(i);
+                    if (showingStill_) return QString("still image");
+                    if (!fish.found && !fish.predicted) return QString("not found");
+                    // with an origin: from it, y up (as in the track file)
+                    QString text = result_.haveOrigin
+                        ? QString("(%1, %2)").arg(fish.x - result_.originX, 0, 'f', 0).arg(result_.originY - fish.y, 0, 'f', 0)
+                        : QString("(%1, %2)").arg(fish.x, 0, 'f', 0).arg(fish.y, 0, 'f', 0);
+                    return fish.found ? text : text + QString(" predicted");
+                });
+                row(result_.haveOrigin ? "orientation, counterclockwise" : "orientation", [&](size_t i) {
+                    const FishEllipse fish = fishAt(i);
+                    if (showingStill_ || !fish.found) return QString("-");
+                    double degrees = result_.haveOrigin ? std::fmod(-fish.theta * 180.0 / CV_PI + 360.0, 360.0)
+                        : fish.theta * 180.0 / CV_PI;
+                    return QString("%1 deg").arg(degrees, 0, 'f', 0);
+                });
+                row("likelihood fish / mask", [&](size_t i) {
+                    const FishEllipse fish = fishAt(i);
+                    if (showingStill_ || !fish.found) return QString("-");
+                    return QString("%1 / %2").arg(fish.likelihoodFish, 0, 'f', 2).arg(fish.likelihoodMask, 0, 'f', 2);
+                });
+                row("found", [&](size_t i) { return percent(fishStats_[i].framesFound, countedFrames); });
+                for (double window : {10.0, 60.0}) {
+                    unsigned long received = 0;
+                    std::vector<unsigned long> found(nFish, 0);
+                    for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= window; ++it) {
+                        received += it->received;
+                        for (size_t i = 0; i < nFish && i < 32; i++) {
+                            if (it->fishFound & (1u << i)) found[i]++;
+                        }
+                    }
+                    row(QString("  last %1 s").arg(window, 0, 'f', 0), [&](size_t i) { return percent(found[i], received); });
                 }
-                else {
-                    lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
-                    lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
+                if (config_.track.predictFor > 0.0) {
+                    row("predicted frames", [&](size_t i) { return QString::number(fishStats_[i].framesPredicted); });
                 }
-                lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
+                row("area now", [&](size_t i) {
+                    const FishEllipse fish = fishAt(i);
+                    return fish.found && !showingStill_ ? areaText(fish.area) : QString("-");
+                });
+                row("area median", [&](size_t i) { return areaText(quantile(fishStats_[i].areaHistogram, 0.5)); });
+                row("area 95th percentile", [&](size_t i) { return areaText(quantile(fishStats_[i].areaHistogram, 0.95)); });
+                row("area max", [&](size_t i) {
+                    return fishStats_[i].framesFound > 0 ? areaText(fishStats_[i].maxArea) : QString("-");
+                });
+                row("velocity now", [&](size_t i) { return showingStill_ ? QString("-") : speedText(fishStats_[i].speed); });
+                row("velocity median", [&](size_t i) { return speedText(quantile(fishStats_[i].speedHistogram, 0.5)); });
+                row("velocity 95th percentile", [&](size_t i) { return speedText(quantile(fishStats_[i].speedHistogram, 0.95)); });
+                row("velocity max", [&](size_t i) {
+                    return quantile(fishStats_[i].speedHistogram, 0.5) >= 0.0 ? speedText(fishStats_[i].maxSpeed) : QString("-");
+                });
             }
             else {
-                lines << QString("position\tnot in this frame");
-            }
-            if (result_.fishes.size() > 1 && !showingStill_) {
-                // the other fish (the rows above are the first)
-                int nFound = 0;
-                for (const FishEllipse& fish : result_.fishes) nFound += fish.found ? 1 : 0;
-                lines << QString("fish found now\t%1 of %2").arg(nFound).arg(result_.fishes.size());
-                for (size_t i = 1; i < result_.fishes.size(); i++) {
-                    const FishEllipse& fish = result_.fishes[i];
-                    if (!fish.found) {
-                        lines << QString("fish %1\tnot in this frame").arg(i + 1);
-                    }
-                    else if (result_.haveOrigin) {
-                        double degrees = std::fmod(-fish.theta * 180.0 / CV_PI + 360.0, 360.0);
-                        lines << QString("fish %1\t(%2, %3) from origin, %4 deg").arg(i + 1)
-                                .arg(fish.x - result_.originX, 0, 'f', 0).arg(result_.originY - fish.y, 0, 'f', 0).arg(degrees, 0, 'f', 0);
+                const FishStats& one = fishStats_[0];
+                if (showingStill_) {
+                    lines << QString("position\tstill image, not tracked");
+                }
+                else if (ell.found) {
+                    if (result_.haveOrigin) {
+                        // from the origin, y up (as in the track file)
+                        lines << QString("position\t(%1, %2) from origin").arg(ell.x - result_.originX, 0, 'f', 0)
+                                .arg(result_.originY - ell.y, 0, 'f', 0);
+                        double degrees = std::fmod(-ell.theta * 180.0 / CV_PI + 360.0, 360.0);
+                        lines << QString("orientation\t%1 deg, counterclockwise").arg(degrees, 0, 'f', 0);
                     }
                     else {
-                        lines << QString("fish %1\t(%2, %3), %4 deg").arg(i + 1).arg(fish.x, 0, 'f', 0)
-                                .arg(fish.y, 0, 'f', 0).arg(fish.theta * 180.0 / CV_PI, 0, 'f', 0);
+                        lines << QString("position\t(%1, %2)").arg(ell.x, 0, 'f', 0).arg(ell.y, 0, 'f', 0);
+                        lines << QString("orientation\t%1 deg").arg(ell.theta * 180.0 / CV_PI, 0, 'f', 0);
                     }
+                    lines << QString("likelihood\tfish %1 / mask %2").arg(ell.likelihoodFish, 0, 'f', 2).arg(ell.likelihoodMask, 0, 'f', 2);
                 }
+                else {
+                    lines << QString("position\tnot in this frame");
+                }
+                lines << QString("area now\t%1").arg(ell.found && !showingStill_ ? areaText(ell.area) : QString("-"));
+                lines << QString("area median\t%1").arg(areaText(quantile(one.areaHistogram, 0.5)));
+                lines << QString("area 95th percentile\t%1").arg(areaText(quantile(one.areaHistogram, 0.95)));
+                lines << QString("area max\t%1").arg(one.framesFound > 0 ? areaText(one.maxArea) : QString("-"));
+                double speedMedian = quantile(one.speedHistogram, 0.5);
+                lines << QString("velocity now\t%1").arg(showingStill_ ? QString("-") : speedText(one.speed));
+                lines << QString("velocity median\t%1").arg(speedText(speedMedian));
+                lines << QString("velocity 95th percentile\t%1").arg(speedText(quantile(one.speedHistogram, 0.95)));
+                lines << QString("velocity max\t%1").arg(speedMedian >= 0.0 ? speedText(one.maxSpeed) : QString("-"));
             }
-            lines << QString("area now\t%1").arg(ell.found && !showingStill_ ? areaText(ell.area) : QString("-"));
-            lines << QString("area median\t%1").arg(areaText(quantile(areaHistogram_, 0.5)));
-            lines << QString("area 95th percentile\t%1").arg(areaText(quantile(areaHistogram_, 0.95)));
-            lines << QString("area max\t%1").arg(stats_.framesFound > 0 ? areaText(maxArea_) : QString("-"));
-            auto speedText = [](double v) { return v >= 0.0 ? QString("%1 px/s").arg(v, 0, 'f', 0) : QString("-"); };
-            double speedMedian = quantile(speedHistogram_, 0.5);
-            lines << QString("velocity now\t%1").arg(showingStill_ ? QString("-") : speedText(speed_));
-            lines << QString("velocity median\t%1").arg(speedText(speedMedian));
-            lines << QString("velocity 95th percentile\t%1").arg(speedText(quantile(speedHistogram_, 0.95)));
-            lines << QString("velocity max\t%1").arg(speedMedian >= 0.0 ? speedText(maxSpeed_) : QString("-"));
             if (tracker_.getRelearnCount() > 0) {
                 lines << QString("learned again\t%1 times").arg(tracker_.getRelearnCount());
             }
@@ -1142,61 +1274,67 @@ namespace bias
         if (!data.plots) {
             return data;
         }
-        data.motion.assign(motion_.begin(), motion_.end());
+        // each fish: its mask, the live fish and its motion
+        data.fishes.resize(fishStats_.size());
+        for (size_t i = 0; i < fishStats_.size(); i++) {
+            FishStats& stats = fishStats_[i];
+            FishPanelFish& out = data.fishes[i];
+            out.motion.assign(stats.motion.begin(), stats.motion.end());
 
-        // the mask
-        const cv::Mat& fishMask = tracker_.getFishMask();
-        data.maskLabel = QString("fish mask");
-        if (!fishMask.empty()) {
-            cv::Mat gray;
-            fishMask.convertTo(gray, CV_8U, 255.0);
-            cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
-            data.mask = QImage(gray.data, gray.cols, gray.rows, (int)gray.step, QImage::Format_Grayscale8).copy();
-            data.maskLabel += QString(", %1 frames").arg(tracker_.getFishMaskFrames());
-        }
-        else {
-            data.maskLabel += QString(": not learned");
-        }
+            // the mask
+            const cv::Mat& fishMask = tracker_.getFishOutline((int)i);
+            out.maskLabel = QString("fish mask");
+            if (!fishMask.empty()) {
+                cv::Mat gray;
+                fishMask.convertTo(gray, CV_8U, 255.0);
+                cv::resize(gray, gray, insetSize, 0, 0, cv::INTER_NEAREST);
+                out.mask = QImage(gray.data, gray.cols, gray.rows, (int)gray.step, QImage::Format_Grayscale8).copy();
+                out.maskLabel += QString(", %1 frames").arg(tracker_.getFishModelFrames((int)i));
+            }
+            else {
+                out.maskLabel += QString(": not learned");
+            }
 
-        // the live fish, where it was found last if it is not found now
-        data.fishLabel = QString("live fish");
-        FishEllipse fish = result_.ellipse;
-        if (fish.found && !showingStill_) {
-            lastShownFish_ = fish;
-        }
-        else {
-            fish = lastShownFish_;
-            data.fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
-        }
-        if (fish.found && !currentImage_.empty()) {
-            fish.x -= currentImageOffset_.x;
-            fish.y -= currentImageOffset_.y;
-            fish.centerX -= currentImageOffset_.x; // the crop is around the centre of the ellipse
-            fish.centerY -= currentImageOffset_.y;
-            cv::Mat crop = tracker_.cropLikeFishMask(currentImage_, fish, insetSize), inset;
-            if (!crop.empty()) {
-                cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
-                cv::cvtColor(crop, inset, cv::COLOR_GRAY2BGR);
-                // Green ticks at the borders: extended, they meet where the green cross
-                // (the head) is in the video
-                cv::Mat toCrop;
-                cv::invertAffineTransform(cv::Mat(tracker_.cropLikeFishMaskTransform(fish, insetSize)), toCrop);
-                double hx = fish.x; // between the eyes
-                double hy = fish.y;
-                int px = cvRound(toCrop.at<double>(0, 0) * hx + toCrop.at<double>(0, 1) * hy + toCrop.at<double>(0, 2));
-                int py = cvRound(toCrop.at<double>(1, 0) * hx + toCrop.at<double>(1, 1) * hy + toCrop.at<double>(1, 2));
-                const int tick = std::max(4, insetSize.height / 8);
-                const cv::Scalar green(0, 255, 0);
-                if (px >= 0 && px < inset.cols) {
-                    cv::line(inset, cv::Point(px, 0), cv::Point(px, tick), green, 1);
-                    cv::line(inset, cv::Point(px, inset.rows - 1 - tick), cv::Point(px, inset.rows - 1), green, 1);
+            // the live fish, where it was found last if it is not found now
+            out.fishLabel = QString("live fish");
+            FishEllipse fish = i < result_.fishes.size() ? result_.fishes[i] : (i == 0 ? result_.ellipse : FishEllipse());
+            if (fish.found && !showingStill_) {
+                stats.lastShown = fish;
+            }
+            else {
+                fish = stats.lastShown;
+                out.fishLabel += fish.found ? QString(" (last found)") : QString(": not found yet");
+            }
+            if (fish.found && !currentImage_.empty()) {
+                fish.x -= currentImageOffset_.x;
+                fish.y -= currentImageOffset_.y;
+                fish.centerX -= currentImageOffset_.x; // the crop is around the centre of the ellipse
+                fish.centerY -= currentImageOffset_.y;
+                cv::Mat crop = tracker_.cropLikeFishMask(currentImage_, fish, insetSize, (int)i), inset;
+                if (!crop.empty()) {
+                    cv::normalize(crop, crop, 0, 255, cv::NORM_MINMAX); // a faint larva shows too
+                    cv::cvtColor(crop, inset, cv::COLOR_GRAY2BGR);
+                    // Green ticks at the borders: extended, they meet where the green cross
+                    // (the point reported) is in the video
+                    cv::Mat toCrop;
+                    cv::invertAffineTransform(cv::Mat(tracker_.cropLikeFishMaskTransform(fish, insetSize, (int)i)), toCrop);
+                    double hx = fish.x;
+                    double hy = fish.y;
+                    int px = cvRound(toCrop.at<double>(0, 0) * hx + toCrop.at<double>(0, 1) * hy + toCrop.at<double>(0, 2));
+                    int py = cvRound(toCrop.at<double>(1, 0) * hx + toCrop.at<double>(1, 1) * hy + toCrop.at<double>(1, 2));
+                    const int tick = std::max(4, insetSize.height / 8);
+                    const cv::Scalar green(0, 255, 0);
+                    if (px >= 0 && px < inset.cols) {
+                        cv::line(inset, cv::Point(px, 0), cv::Point(px, tick), green, 1);
+                        cv::line(inset, cv::Point(px, inset.rows - 1 - tick), cv::Point(px, inset.rows - 1), green, 1);
+                    }
+                    if (py >= 0 && py < inset.rows) {
+                        cv::line(inset, cv::Point(0, py), cv::Point(tick, py), green, 1);
+                        cv::line(inset, cv::Point(inset.cols - 1 - tick, py), cv::Point(inset.cols - 1, py), green, 1);
+                    }
+                    cv::cvtColor(inset, inset, cv::COLOR_BGR2RGB);
+                    out.fish = QImage(inset.data, inset.cols, inset.rows, (int)inset.step, QImage::Format_RGB888).copy();
                 }
-                if (py >= 0 && py < inset.rows) {
-                    cv::line(inset, cv::Point(0, py), cv::Point(tick, py), green, 1);
-                    cv::line(inset, cv::Point(inset.cols - 1 - tick, py), cv::Point(inset.cols - 1, py), green, 1);
-                }
-                cv::cvtColor(inset, inset, cv::COLOR_BGR2RGB);
-                data.fish = QImage(inset.data, inset.cols, inset.rows, (int)inset.step, QImage::Format_RGB888).copy();
             }
         }
         return data;
@@ -1274,6 +1412,10 @@ namespace bias
 
         acquireLock();
         config_ = config;
+        if (fishStats_.size() != (size_t)std::max(1, config.track.numFish)) {
+            // the number of fish was changed: their statistics start again
+            fishStats_.assign((size_t)std::max(1, config.track.numFish), FishStats());
+        }
         if (!newBgImage.empty()) {
             bgImage_ = newBgImage;
             loadedBgPath_ = path;
@@ -1295,6 +1437,9 @@ namespace bias
         for (auto it = recent_.rbegin(); it != recent_.rend() && timeStamp_ - it->time <= 10.0; ++it) {
             stats.last10sReceived += it->received;
             if (it->found) stats.last10sFound++;
+        }
+        for (const FishStats& fish : fishStats_) {
+            stats.fishFramesFound.push_back(fish.framesFound);
         }
         releaseLock();
         return stats;
@@ -1475,33 +1620,49 @@ namespace bias
         if (allFound) {
             stats_.framesFound++;
         }
-        if (result.ellipse.found) {
-            areaHistogram_[std::min(areaHistogram_.size() - 1, (size_t)std::max(0.0, result.ellipse.area))]++;
-            maxArea_ = std::max(maxArea_, result.ellipse.area);
-            double dt = result.captureTime - prevFishTime_;
-            speed_ = -1.0;
-            if (havePrevFish_ && dt > 0.0) {
-                speed_ = std::hypot(result.ellipse.x - prevFishX_, result.ellipse.y - prevFishY_) / dt;
-                speedHistogram_[std::min(speedHistogram_.size() - 1, (size_t)speed_)]++;
-                maxSpeed_ = std::max(maxSpeed_, speed_);
+        // each fish: its area, its speed and its heading
+        if (!result.fishes.empty() && result.fishes.size() != fishStats_.size()) {
+            fishStats_.resize(result.fishes.size());
+        }
+        unsigned int fishFound = 0;
+        for (size_t i = 0; i < fishStats_.size(); i++) {
+            FishStats& stats = fishStats_[i];
+            const FishEllipse fish = i < result.fishes.size() ? result.fishes[i] : FishEllipse();
+            if (fish.found) {
+                if (i < 32) {
+                    fishFound |= 1u << i;
+                }
+                stats.framesFound++;
+                stats.areaHistogram[std::min(stats.areaHistogram.size() - 1, (size_t)std::max(0.0, fish.area))]++;
+                stats.maxArea = std::max(stats.maxArea, fish.area);
+                double dt = result.captureTime - stats.prevTime;
+                stats.speed = -1.0;
+                if (stats.havePrev && dt > 0.0) {
+                    stats.speed = std::hypot(fish.x - stats.prevX, fish.y - stats.prevY) / dt;
+                    stats.speedHistogram[std::min(stats.speedHistogram.size() - 1, (size_t)stats.speed)]++;
+                    stats.maxSpeed = std::max(stats.maxSpeed, stats.speed);
+                }
+                stats.havePrev = true;
+                stats.prevX = fish.x;
+                stats.prevY = fish.y;
+                stats.prevTime = result.captureTime;
             }
-            havePrevFish_ = true;
-            prevFishX_ = result.ellipse.x;
-            prevFishY_ = result.ellipse.y;
-            prevFishTime_ = result.captureTime;
-        }
-        else {
-            havePrevFish_ = false;
-            speed_ = -1.0;
-        }
-        motion_.push_back({result.captureTime, (float)speed_, (float)result.ellipse.theta, result.ellipse.found});
-        while (!motion_.empty() && result.captureTime - motion_.front().time > MOTION_PLOT_SECONDS) {
-            motion_.pop_front();
+            else {
+                if (fish.predicted) {
+                    stats.framesPredicted++;
+                }
+                stats.havePrev = false;
+                stats.speed = -1.0;
+            }
+            stats.motion.push_back({result.captureTime, (float)stats.speed, (float)fish.theta, fish.found});
+            while (!stats.motion.empty() && result.captureTime - stats.motion.front().time > MOTION_PLOT_SECONDS) {
+                stats.motion.pop_front();
+            }
         }
         // for the share of the last 10 s and 60 s; frames skipped count as not found,
         // unlit frames do not count
         if (result.lit) {
-            recent_.push_back({frame.timeStamp, batchReceived_, allFound});
+            recent_.push_back({frame.timeStamp, batchReceived_, allFound, fishFound});
         }
         while (!recent_.empty() && frame.timeStamp - recent_.front().time > 60.0) {
             recent_.pop_front();
@@ -1697,6 +1858,11 @@ namespace bias
         json += QString("\"frames_processed\": %1,").arg(stats.framesProcessed);
         json += QString("\"frames_skipped\": %1,").arg(stats.framesSkipped);
         json += QString("\"frames_found\": %1,").arg(stats.framesFound);
+        QStringList fishFound;
+        for (unsigned long n : stats.fishFramesFound) {
+            fishFound << QString::number(n);
+        }
+        json += QString("\"fish_frames_found\": [%1],").arg(fishFound.join(","));
         json += QString("\"frames_unlit\": %1,").arg(stats.framesUnlit);
         json += QString("\"last_10s_received\": %1,").arg(stats.last10sReceived);
         json += QString("\"last_10s_found\": %1,").arg(stats.last10sFound);

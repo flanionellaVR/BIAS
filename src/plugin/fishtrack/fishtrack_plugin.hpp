@@ -36,13 +36,18 @@ namespace bias
 
     // What the panel next to the preview shows, taken under the plugin lock and handed
     // to the panel in the GUI thread
-    struct FishPanelData
+    struct FishPanelFish
     {
-        bool plots = false;            // the mask, the live fish and the plots; else only the text
-        QStringList lines;             // headings, and rows with tabs between the columns
         QImage mask, fish;             // empty: none
         QString maskLabel, fishLabel;
         std::vector<FishMotionSample> motion;
+    };
+
+    struct FishPanelData
+    {
+        bool plots = false;            // the masks, the live fish and the plots; else only the text
+        QStringList lines;             // headings, and rows with tabs between the columns
+        std::vector<FishPanelFish> fishes; // one for each fish (numFish)
         double plotSeconds = 300.0;    // time span of the plots
     };
 
@@ -76,6 +81,8 @@ namespace bias
         // (filled in by getStats)
         unsigned long last10sReceived = 0;
         unsigned long last10sFound = 0;
+        // for each fish: frames in which it was found (filled in by getStats)
+        std::vector<unsigned long> fishFramesFound;
         double sumMs = 0.0;
         double maxMs = 0.0;
     };
@@ -139,27 +146,34 @@ namespace bias
             double bgMaxMean_ = 0.0;       // brightest frame seen for the background (minLitFraction)
             FishTrackResult result_;       // of the current frame
             FishTrackStats stats_;
-            // the last 60 s of frames: time stamp, frames received, whether the fish was found
-            struct RecentFrames { double time; unsigned long received; bool found; };
+            // the last 60 s of frames: time stamp, frames received, whether the fish (all
+            // fish) was found, and which of the fish were (bit i: fish i)
+            struct RecentFrames { double time; unsigned long received; bool found; unsigned int fishFound; };
             std::deque<RecentFrames> recent_;
             unsigned long batchReceived_ = 0; // frames received with the frame being tracked
             // since the start of the capture, for the median and percentiles: frame
-            // processing time in steps of 0.01 ms, area of the fish found in steps of 1 px
-            // (the last bin holds everything larger)
+            // processing time in steps of 0.01 ms (the last bin holds everything larger)
             std::vector<unsigned long> msHistogram_ = std::vector<unsigned long>(20000, 0);
-            std::vector<unsigned long> areaHistogram_ = std::vector<unsigned long>(50000, 0);
-            double maxArea_ = 0.0;
-            // speed of the fish between two consecutive tracked frames that both have it,
-            // in steps of 1 px/s; -1: not known for the current frame
-            std::vector<unsigned long> speedHistogram_ = std::vector<unsigned long>(20000, 0);
-            double maxSpeed_ = 0.0;
-            double speed_ = -1.0;
-            bool havePrevFish_ = false;
-            double prevFishX_ = 0.0, prevFishY_ = 0.0, prevFishTime_ = 0.0;
-            // the last 5 min of tracked frames, for the plots of the speed and the direction
-            // (speed -1: not known; theta only where found)
-            typedef FishMotionSample MotionSample;
-            std::deque<MotionSample> motion_;
+            // The same for each fish (numFish; one before a capture): the area it was found
+            // with in steps of 1 px, its speed between two consecutive tracked frames that
+            // both have it in steps of 1 px/s (-1: not known for the current frame), and
+            // the last 5 min of tracked frames for the plots of its speed and direction
+            // (speed -1: not known; theta only where found).
+            struct FishStats
+            {
+                std::vector<unsigned long> areaHistogram = std::vector<unsigned long>(50000, 0);
+                double maxArea = 0.0;
+                std::vector<unsigned long> speedHistogram = std::vector<unsigned long>(20000, 0);
+                double maxSpeed = 0.0;
+                double speed = -1.0;
+                bool havePrev = false;
+                double prevX = 0.0, prevY = 0.0, prevTime = 0.0;
+                std::deque<FishMotionSample> motion;
+                unsigned long framesFound = 0;     // frames in which this fish was found
+                unsigned long framesPredicted = 0; // not found, but carried along its path (predictFor)
+                FishEllipse lastShown;             // for the live fish in the panel while it is not found
+            };
+            std::vector<FishStats> fishStats_ = std::vector<FishStats>(1);
             static const double MOTION_PLOT_SECONDS;
             bool haveFrame_;
             bool warnedNotReady_;
@@ -173,7 +187,6 @@ namespace bias
             // Where the image the camera delivers (without the crop) is on its sensor, and
             // the sensor size. A background image of the whole sensor is used at that place.
             cv::Rect cameraImageArea_;
-            FishEllipse lastShownFish_; // for the live fish in the preview while it is not found
             cv::Size sensorSize_;
             cv::Point cameraImageOrigin() const;
             cv::Rect wholeCameraImage() const;
