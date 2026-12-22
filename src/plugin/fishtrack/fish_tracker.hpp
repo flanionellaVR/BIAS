@@ -739,6 +739,7 @@ namespace bias
             bool inStaticSpot(const Candidate& candidate, double timeStamp);
             void forgetFish(FishTrack& f) const;
             bool fishLikeForBootstrap(const Candidate& candidate) const;
+            bool brightestPartAlone(const Candidate& candidate) const;
             bool insideTank(double x, double y) const;
 
             void compareSmall(const cv::Mat& frame, const cv::Mat& lower, const cv::Mat& upper,

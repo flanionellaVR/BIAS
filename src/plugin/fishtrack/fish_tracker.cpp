@@ -38,6 +38,9 @@ namespace bias
     static const double BOOTSTRAP_TAKE_COST = 1.0;
     static const double BOOTSTRAP_WALL_COST = 0.5;
     static const double BOOTSTRAP_MISS_COST = 2.0;
+    // ... and the most its size costs a candidate which may be the brightest part alone
+    // of a fish: with BOOTSTRAP_TAKE_COST just less than none
+    static const double BOOTSTRAP_PART_COST = 0.9;
     // ... and the most a fish pays for a candidate far from where it was last found:
     // enough to leave a candidate to the fish which is followed there, less than a
     // lost fish pays for staying lost
@@ -790,6 +793,18 @@ namespace bias
     }
 
     // While the fish is learned: only blobs of the size and shape of a fish
+    // A candidate which may be the brightest part alone of a fish (headMinElongation):
+    // a round blob bright enough to be taken for a fish before there is a model
+    // (minPeak), not cut by the border of the ROI (the glare of the water's edge is
+    // round and bright in places too).
+    bool FishTracker::brightestPartAlone(const Candidate& candidate) const
+    {
+        const FishEllipse& e = candidate.ellipse;
+        return params_.headMinElongation > 0.0 && params_.minPeak > 0.0 && candidate.scale == 1.0
+                && e.a < params_.headMinElongation * std::max(1e-6, e.b) && e.peak >= params_.minPeak
+                && !touchesWall(candidate);
+    }
+
     bool FishTracker::fishLikeForBootstrap(const Candidate& candidate) const
     {
         const FishEllipse& e = candidate.ellipse;
@@ -1924,7 +1939,7 @@ namespace bias
             std::vector<Candidate> fishLike;
             std::vector<int> fishLikeOrigin;
             for (size_t k = 0; k < candidates.size(); k++) {
-                if (haveKnownArea_ && likeKnownFish(candidates[k]) < std::exp(-1.0)) continue;
+                if (haveKnownArea_ && likeKnownFish(candidates[k]) < std::exp(-1.0) && !brightestPartAlone(candidates[k])) continue;
                 if (params_.minPeak > 0.0 && candidates[k].scale == 1.0 && candidates[k].ellipse.peak < params_.minPeak) continue;
                 if (fishLikeForBootstrap(candidates[k]) && !inStaticSpot(candidates[k], timeStamp)) {
                     fishLike.push_back(std::move(candidates[k]));
@@ -2021,6 +2036,10 @@ namespace bias
             for (size_t k = 0; k < candidates.size(); k++) {
                 double unlike = haveKnownArea_ ? -std::log(std::max(1e-9, likeKnownFish(candidates[k])))
                         : std::log(largest / std::max(1.0, candidates[k].ellipse.area));
+                // The brightest part of a fish alone is a third of its size. It is taken
+                // where nothing of the size of a fish is to be had: dearer than that,
+                // cheaper than none.
+                if (brightestPartAlone(candidates[k])) unlike = std::min(unlike, BOOTSTRAP_PART_COST);
                 pick.cost[k] = BOOTSTRAP_TAKE_COST + (touchesWall(candidates[k]) ? BOOTSTRAP_WALL_COST : 0.0) + unlike;
             }
             pick.missCost = BOOTSTRAP_MISS_COST;
